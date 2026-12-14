@@ -52,6 +52,9 @@ button,select,input{font:inherit;color:inherit}
 .h span{font-size:12px;color:var(--text-3)}
 
 .rows{border:1px solid var(--line);border-radius:var(--r-box);background:var(--surface);overflow:hidden}
+#remoteBox .row{padding:9px 12px;gap:10px}
+#remoteBox .row .nm{font-size:12.5px;font-weight:500}
+#remoteBox .row .mt{font-size:11px}
 .rows:empty{display:none}
 .vsep{height:1px;background:var(--line);margin:15px 0 12px}
 .subh{font-size:12.5px;color:var(--text-3);margin-bottom:9px}
@@ -129,8 +132,8 @@ button,select,input{font:inherit;color:inherit}
 .disc[open]>summary .chev{transform:rotate(90deg)}
 .fields{display:flex;flex-wrap:wrap;gap:20px;padding:14px 0 2px 18px}
 .field label{display:block;font-size:11.5px;color:var(--text-3);margin-bottom:5px}
-.field select{background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--r-el);padding:7px 10px;font-size:12.5px;min-width:136px;transition:.16s}
-.field select:focus{outline:none;border-color:var(--accent-2);box-shadow:var(--ring)}
+.sec select{background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--r-el);padding:7px 10px;font-size:12.5px;min-width:136px;transition:.16s}
+.sec select:focus{outline:none;border-color:var(--accent-2);box-shadow:var(--ring)}
 .field input{background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--r-el);padding:7px 10px;font-size:12.5px}
 .field input:focus{outline:none;border-color:var(--accent-2);box-shadow:var(--ring)}
 
@@ -213,9 +216,15 @@ button,select,input{font:inherit;color:inherit}
 #bubHost .bub b{color:#fff}
 #bubHost .bub::before{content:'';position:absolute;left:var(--ar,50%);top:-5px;transform:translateX(-50%) rotate(45deg);width:10px;height:10px;background:var(--navy)}
 #bubHost .bub.up::before{top:auto;bottom:-5px}
+#bubHost .bub.cap{max-height:calc(100vh - 20px);overflow-y:auto;pointer-events:auto}
+#bubHost .bub.cap::before,#bubHost .bub.noarrow::before{display:none}
 .tip.inline{margin-left:6px}
 .chk{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text-2);cursor:pointer;user-select:none;margin-left:4px}
 .chk input{accent-color:var(--accent);cursor:pointer}
+.chkgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px 24px;margin-top:12px}
+.chkgrid .chk{margin-left:0}
+.chkgrid .chki{display:flex;align-items:center}
+@media (max-width:820px){.chkgrid{grid-template-columns:1fr}}
 
 .foot{border-top:1px solid var(--line);background:var(--surface);padding:13px 20px;display:flex;align-items:center;gap:11px;flex-shrink:0;box-shadow:0 -12px 28px -26px rgba(13,45,70,.6)}
 .cmd{font-family:var(--mono);font-size:11.5px;color:var(--text-2);background:var(--sunken);border:0;border-radius:var(--r-el);padding:8px 12px;max-width:560px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -303,6 +312,7 @@ button,select,input{font:inherit;color:inherit}
       <a class="on" data-page="cast"><svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12.5" rx="2.5"/><path d="M9 21h6M12 17v4"/><path d="M8.5 12.5a4.5 4.5 0 0 1 7 0"/></svg><span>投屏</span></a>
       <a data-page="conn"><svg viewBox="0 0 24 24"><rect x="6.5" y="2.5" width="11" height="19" rx="2.8"/><path d="M10.5 18.5h3"/><path d="M2.5 12a3.5 3.5 0 0 0 3.5 3.5"/><path d="M21.5 12a3.5 3.5 0 0 1-3.5 3.5"/></svg><span>显示还原</span></a>
       <a data-page="diag"><svg viewBox="0 0 24 24"><path d="M3 12h3.5l2-5 3 10 2.5-5H21"/><circle cx="6.5" cy="12" r="1.4"/><circle cx="17.5" cy="12" r="1.4"/></svg><span>连接诊断</span></a>
+      <a data-page="files"><svg viewBox="0 0 24 24"><path d="M12 3.5v10"/><path d="M8.5 10.5 12 14l3.5-3.5"/><rect x="4" y="16.5" width="16" height="4.5" rx="1.6"/></svg><span>文件互传</span></a>
       <a data-page="opts"><svg viewBox="0 0 24 24"><path d="M4 6.5h16M4 12h16M4 17.5h16"/><circle cx="9" cy="6.5" r="2.2"/><circle cx="15" cy="12" r="2.2"/><circle cx="9" cy="17.5" r="2.2"/></svg><span>更多参数</span></a>
       <div class="grp">本机</div>
       <div class="meta" id="navMeta">显示器 —<br>引擎 —</div>
@@ -411,8 +421,9 @@ button,select,input{font:inherit;color:inherit}
       <!-- 显示还原 -->
       <div class="page" id="pg-conn">
         <div class="sec">
-          <div class="h"><b>分辨率还原</b><span>改过画面档位但没自动还原时用这里；先到「投屏」页选中设备</span></div>
-          <div class="rows" id="restoreBox"></div>
+          <div class="h"><b>分辨率还原</b><span>改过画面档位但没自动还原时用这里；在这台设备上直接选，不用回「投屏」页</span></div>
+          <select id="fConnDev" style="margin-top:10px;width:auto;min-width:240px"></select>
+          <div class="rows" id="restoreBox" style="margin-top:10px"></div>
           <label class="chk" style="margin-top:11px"><input type="checkbox" id="chkRestoreClose" checked> 结束投屏后还原设备参数</label>
         </div>
       </div>
@@ -433,16 +444,62 @@ button,select,input{font:inherit;color:inherit}
           <div class="rows" id="u2wBox"></div>
           <button class="go" id="btnU2W" style="margin-top:10px">转成无线连接</button>
         </div>
+
+      </div>
+      <!-- 文件互传 -->
+      <div class="page" id="pg-files">
+        <div class="sec">
+          <div class="h"><b>设备</b><span>默认选最新在投的那台，也可以手动换；这里换设备不影响「投屏」页的选择</span></div>
+          <div class="wr" style="margin-top:10px;gap:9px;flex-wrap:wrap">
+            <select id="fFileDev" style="flex:1 1 260px;width:auto;min-width:200px"></select>
+            <select id="fRemoteDir" style="flex:0 0 auto;width:auto">
+              <option value="" selected>选择手机目录…</option>
+              <option value="Download">Download</option>
+              <option value="DCIM/Camera">相机 DCIM/Camera</option>
+              <option value="DCIM/Screenshots">截图 DCIM/Screenshots</option>
+            </select>
+          </div>
+          <div class="wr" style="margin-top:9px;gap:9px;flex-wrap:wrap">
+            <button class="go" id="btnPush" style="margin-top:0">选文件发到手机</button>
+            <button class="b2" id="btnPull" disabled>取回所选</button>
+          </div>
+          <div class="wm" id="pushMsg"></div>
+          <div class="rows" id="remoteBox" style="margin-top:10px"></div>
+        </div>
+        <div class="sec">
+          <div class="h"><b>最近传输</b><span id="recvHint">取回的文件放在 —</span>
+            <span style="flex:1"></span>
+            <button class="iconbtn" id="btnRecvSet">改到别处…</button>
+            <button class="iconbtn" id="btnRecvReset" hidden>恢复默认</button>
+            <button class="iconbtn" id="btnRecvDir">打开文件夹</button>
+          </div>
+          <div class="rows" id="xferBox"><div class="empty">还没有传输记录。</div></div>
+        </div>
       </div>
       <!-- 更多参数 -->
       <div class="page" id="pg-opts">
+        <div class="sec">
+          <div class="h"><b>参数归属</b><span id="optHint">改动只影响之后新开的每一路</span>
+            <span style="flex:1"></span>
+            <button class="iconbtn" id="btnOptClear" hidden>清除本机覆盖</button>
+          </div>
+          <div class="wr" style="margin-top:10px;gap:9px;align-items:center;flex-wrap:wrap">
+            <div class="seg" id="optScope">
+              <button data-k="global" class="on" type="button">全局</button>
+              <button data-k="dev" type="button">这台设备</button>
+            </div>
+            <select id="fOptDev" style="flex:1 1 220px;width:auto;min-width:180px"></select>
+          </div>
+        </div>
         <div class="sec">
           <div class="h"><b>画面</b><span>默认值就够用；改完对新开的投屏生效，已经在跑的关掉重开</span></div>
           <div class="fields">
             <div class="field"><label>码率</label><select id="fBitrate"><option>12M</option><option>8M</option><option>16M</option><option>24M</option></select></div>
             <div class="field"><label>帧率</label><select id="fFps"><option value="60">60</option><option value="30">30（更省性能）</option></select></div>
             <div class="field"><label>视频缓冲<span class="tip inline">?<span class="bub"><p>默认 0，延迟最低。网络有抖动、偶发卡顿时加到 100 毫秒，画面会晚一点但更稳；玩游戏先留 0。</p></span></span></label><select id="fBuf"><option value="0">0（最低延迟）</option><option value="50">50 毫秒</option><option value="100">100 毫秒</option><option value="200">200 毫秒</option></select></div>
-            <div class="field"><label>手机屏幕<span class="tip inline">?<span class="bub"><p><b>保持常亮</b>：投屏期间不让手机自动息屏/锁屏，默认。</p><p><b>投屏时关闭</b>：手机屏幕黑掉，电脑画面继续；适合边充边看。结束投屏时手机保持黑屏，按电源键唤醒后就是手机正常的锁屏；想结束时直接亮屏就选「保持常亮」或「交给设备」。设备没插电时系统仍可能休眠。</p><p><b>交给设备</b>：不加干预，按手机自己的息屏和锁屏设置走；锁屏后投屏画面可能停住。</p></span></span></label><select id="fScreen"><option value="keep">保持常亮（默认）</option><option value="off">投屏时关闭（画面继续）</option><option value="system">交给设备</option></select></div>
+            <div class="field"><label>手机屏幕<span class="tip inline">?<span class="bub"><p><b>保持常亮</b>：投屏期间不让手机自动息屏/锁屏，默认。</p><p><b>投屏时关闭</b>：手机屏幕黑掉，电脑画面继续；用来不让旁人看见手机，或纯看视频。投屏期间会临时把手机的「息屏超时」拉长到 1 小时（退出恢复），这样黑着也不会锁屏、唤醒不用输 PIN；个别机型不认这个设置，那种情况下仍会按手机自己的策略锁定。别把它当省电——实测掌机息屏投屏一小时掉约 15% 电，屏幕灭了，游戏和编码照常跑。结束投屏时手机保持黑屏，按电源键唤醒后就是手机正常的锁屏；想结束时直接亮屏就选「保持常亮」或「交给设备」。</p><p><b>交给设备</b>：不加干预，按手机自己的息屏和锁屏设置走；锁屏后投屏画面可能停住。</p></span></span></label><select id="fScreen"><option value="keep">保持常亮（默认）</option><option value="off">投屏时关闭（画面继续）</option><option value="system">交给设备</option></select></div>
+            <div class="field"><label>视频编码<span class="tip inline">?<span class="bub"><p><b>H.264（默认）</b>：延迟最低，所有设备都支持。</p><p><b>H.265</b>：同样画质下数据更少，链路在丢包时要重传的字节也更少，弱网下更稳；代价是延迟略增、功耗略高，且要手机有 H.265 编码器（选它时程序会问一次引擎，不支持就自动回到 H.264）。</p><p>改完对新开的投屏生效，已经在跑的关掉重开。</p></span></span></label><select id="fVCodec"><option value="h264">H.264（默认）</option><option value="h265">H.265（数据少，延迟略增）</option></select></div>
+            <div class="field"><label>音频缓冲<span class="tip inline">?<span class="bub"><p>声音断续、间隔爆音，多半是这一段缓冲不够：手机送来的音频块晚到，播放器没东西可播就跳一下。加到 100 或 200 毫秒通常就压住了，代价是声音比画面晚一点。</p><p>0 毫秒延迟最低但最容易爆音（对口型敏感的游戏用）；50 毫秒是引擎默认。</p><p>改完对新开的投屏生效，已经在跑的关掉重开。</p></span></span></label><select id="fABuf"><option value="0">0（最低延迟，易爆音）</option><option value="50">50（默认）</option><option value="100">100 毫秒</option><option value="200">200 毫秒</option></select></div>
             <div class="field"><label>窗口宽度（留空自动）</label><input id="fWinW" placeholder="如 720" maxlength="5" style="width:104px"></div>
           </div>
         </div>
@@ -451,10 +508,13 @@ button,select,input{font:inherit;color:inherit}
           <div class="fields">
             <div class="field"><label>键盘<span class="tip inline">?<span class="bub"><p>想打中文，两条路：在手机上用自带输入法（默认的「系统注入」不会把手机输入法顶掉，点输入框就弹出来）；或者在电脑上复制、再到投屏窗口里按 Alt+V，把内容送进手机。</p><p>直接在电脑键盘上敲汉字，三种模式都上不去——投屏通道只认字母、数字和符号，汉字没有对应的键可发（实测系统自带的输入命令遇到汉字直接报错）。</p><p>「物理键盘」相当于给手机插了一把实体键盘，游戏按键更跟手，代价是手机输入法会被收起来。</p><p>「只看画面」不转发键盘：演示、看视频时不会误触；设备不接受键盘注入时也能用它先把画面看起来。</p><p>这里改了要关掉这一路重新开才生效。</p></span></span></label><select id="fKbd"><option value="sys">系统注入（推荐）</option><option value="hw">物理键盘（游戏按键）</option><option value="off">只看画面（不接管键盘）</option></select></div>
           </div>
-          <div class="wr" style="margin-top:12px;gap:18px;flex-wrap:wrap">
-            <label class="chk"><input type="checkbox" id="chkTop"> 窗口置顶</label>
-            <label class="chk"><input type="checkbox" id="chkBorderless"> 无边框（默认不勾选；勾选后隐藏标题栏）</label>
-            <label class="chk"><input type="checkbox" id="chkLegacy"> 电脑内容粘不进手机时勾选</label>
+          <div class="chkgrid">
+            <div class="chki"><label class="chk"><input type="checkbox" id="chkTop"> 窗口置顶</label></div>
+            <div class="chki"><label class="chk"><input type="checkbox" id="chkBorderless"> 无边框</label><span class="tip inline">?<span class="bub"><p>隐藏投屏窗口的标题栏。</p><p>没有标题栏后不能拖窗口移动，位置改用快捷键或启动参数调。</p></span></span></div>
+            <div class="chki"><label class="chk"><input type="checkbox" id="chkLegacy"> 兼容粘贴</label><span class="tip inline">?<span class="bub"><p>电脑内容粘不进手机时勾选。</p><p>改为逐字符按键注入：兼容范围广，长文本更慢。</p></span></span></div>
+            <div class="chki"><label class="chk"><input type="checkbox" id="chkNoRepeat"> 不重复发键</label><span class="tip inline">?<span class="bub"><p>按住不放时不转发电脑系统的按键重复，设备少收一批重复事件。</p><p>代价：按住退格不会连续删除。</p></span></span></div>
+            <div class="chki"><label class="chk"><input type="checkbox" id="chkWinMemo"> 记住窗口位置</label><span class="tip inline">?<span class="bub"><p>按设备和档位记下窗口位置，下次开在同一处。</p><p>只记位置，窗口大小仍由档位算。</p></span></span></div>
+            <div class="chki"><label class="chk"><input type="checkbox" id="chkTypeDock"> 打字条</label><span class="tip inline">?<span class="bub"><p>投屏窗口下方常驻一条输入框，回车发送，随窗口移动。</p><p>出现时不抢键盘焦点；点它右边的 × 关闭后，这一路不再自动出现。</p></span></span></div>
           </div>
         </div>
       </div>
@@ -492,13 +552,13 @@ button,select,input{font:inherit;color:inherit}
 </div>
 <div class="toast" id="toast"></div>
 
-<div id="statPop" role="dialog" aria-label="这一路的网络诊断">
+<div id="statPop" role="dialog" aria-label="这一路的诊断与打字发送">
   <div class="sp-h"><div><b id="spName">—</b><span id="spMeta">—</span></div>
     <button class="sp-x" id="spClose" title="关闭" aria-label="关闭">×</button></div>
   <div class="sp-stale" id="spStale" hidden></div>
   <div id="spBody"><div class="sp-note">正在读取这一路的数据…</div></div>
   <details class="sp-help"><summary>怎么看这些数</summary>
-    <div class="sp-note">负载包含等待 I/O 的任务，不等于 CPU 占用，先看 CPU% 和交换使用；音频断续再看无线重试/丢包和 Ping 抖动；画面卡顿看实际帧率、跳帧和投屏进程 CPU，静止画面帧率低是正常的；断线看最近事件、TCP 状态和套接字 RTO。吞吐取自设备 wlan0，含重传和其它应用流量，是近似值。</div>
+    <div class="sp-note">负载包含等待 I/O 的任务，不等于 CPU 占用，先看 CPU% 和交换使用；音频断续看 adb 隧道 RTO/重传和 Ping 抖动——设备上报的 Wi-Fi 重试与丢失计数在部分机型长时间不更新，只当参考；画面卡顿看实际帧率、跳帧和投屏进程 CPU，静止画面帧率低是正常的；断线看最近事件、TCP 状态和套接字 RTO。吞吐取自设备 wlan0，含重传和其它应用流量，是近似值。</div>
   </details>
   <div class="sp-f"><span class="sp-note" id="spUpd">—</span><span class="sp"></span><button class="b2" id="spCopy">复制诊断</button></div>
 </div>
@@ -510,6 +570,7 @@ button,select,input{font:inherit;color:inherit}
     <div class="ab-meta" id="aboutMeta">—</div>
     <div class="ab-up">
       <div class="ab-up-row"><span>当前版本 <b id="upVer">—</b></span><button class="b2" id="btnCheckUpd">检查更新</button></div>
+      <div class="ab-up-row"><span>投屏现场与日志 <b id="dataInfo">—</b></span><span style="display:flex;gap:8px"><button class="b2" id="btnDataOpen">打开目录</button><button class="b2" id="btnDataClear">清理</button></span></div>
       <div class="ab-up-msg" id="upMsg"></div>
     </div>
     <div class="ab-sep"></div>
@@ -561,20 +622,119 @@ function call(action, payload) {
 }
 window.__cb = (id, result) => { const f = __pend[id]; if (f) { delete __pend[id]; f(result); } };
 // 投屏窗口的显示选项，跟着每次启动传下去；放大档固定全屏，不参与
-function winOpts(forWindowed) {
+// 这一路实际能用的视频编码：选了 H.265 且设备探测通过才是 h265，否则回 h264
+let codecOk = 'h264';
+
+// 确认这台设备能不能用 H.265：能就返回 true，不能就提示并返回 false（结果按设备缓存在程序侧）
+async function ensureH265(d) {
+  try {
+    const r = await api.codecCheck({ id: d.id, codec: 'h265' });
+    if (r && r.ok) return true;
+    toast((r && r.text) || '这台设备没有 H.265 编码器，这一路按 H.264 开', true);
+    return false;
+  } catch (e) { toast('H.265 可用性没问出来，这一路按 H.264 开', true); return false; }
+}
+
+// ── 参数归属：全局 + 按序列号存的本机增量覆盖 ──────────────────────
+// 身份键用序列号：MAC 在安卓上是按网络轮换的随机地址，型号会重名，IP 和端口都会漂
+const OPTS = {
+  bitrate: { el: 'fBitrate', kind: 'sel', gk: 'syrBitrate', def: '12M' },
+  fps: { el: 'fFps', kind: 'sel', gk: 'syrFps', def: '60' },
+  buf: { el: 'fBuf', kind: 'sel', gk: 'syrBuf', def: '0' },
+  abuf: { el: 'fABuf', kind: 'sel', gk: 'syrABuf', def: '50' },
+  screen: { el: 'fScreen', kind: 'sel', gk: 'syrScreen', def: 'keep' },
+  vcodec: { el: 'fVCodec', kind: 'sel', gk: 'syrVCodec', def: 'h264' },
+  kbd: { el: 'fKbd', kind: 'sel', gk: 'syrKbd', def: 'sys' },
+  top: { el: 'chkTop', kind: 'chk', gk: 'syrTop', def: '0' },
+  borderless: { el: 'chkBorderless', kind: 'chk', gk: 'syrBorderlessDefault', def: '0' },
+  legacy: { el: 'chkLegacy', kind: 'chk', gk: 'syrLegacyPaste', def: '0' },
+  norepeat: { el: 'chkNoRepeat', kind: 'chk', gk: 'syrNoKeyRepeat', def: '0' },
+  winmemo: { el: 'chkWinMemo', kind: 'chk', gk: 'syrWinMemo', def: '1' },
+  typedock: { el: 'chkTypeDock', kind: 'chk', gk: 'syrTypeDock', def: '0' },
+  winw: { el: 'fWinW', kind: 'txt', gk: 'syrWinW', def: '' }
+};
+let devOpts = {};
+try { devOpts = JSON.parse(localStorage.getItem('syrDevOpts') || '{}') || {}; } catch (e) { devOpts = {}; }
+let optScope = localStorage.getItem('syrOptScope') === 'dev' ? 'dev' : 'global';
+let optSerial = '';
+function gVal(k) { const v = localStorage.getItem(OPTS[k].gk); return v === null ? OPTS[k].def : v; }
+function eff(k, serial) {
+  const o = serial && devOpts[serial];
+  if (o && o[k] !== undefined) return o[k];
+  return gVal(k);
+}
+function optSet(k, v) {
+  if (optScope === 'dev' && optSerial) {
+    const st = devOpts[optSerial] || (devOpts[optSerial] = {});
+    // 和全局一致就不算覆盖，直接从本机记录里去掉，保持"只记改过的项"
+    if (v === gVal(k)) delete st[k]; else st[k] = v;
+    if (!Object.keys(st).length) delete devOpts[optSerial];
+    try { localStorage.setItem('syrDevOpts', JSON.stringify(devOpts)); } catch (e) { }
+  } else {
+    localStorage.setItem(OPTS[k].gk, v);
+  }
+  paintOptScope();
+}
+function optEl(k) { return document.getElementById(OPTS[k].el); }
+function writeEl(k, v) {
+  const e = optEl(k); if (!e) return;
+  if (OPTS[k].kind === 'chk') e.checked = v === '1'; else e.value = v;
+}
+function serialOf(d) { return d ? (d.serial || '') : ''; }
+function paintOptScope() {
+  const hint = $('optHint'); if (!hint) return;
+  const n = optSerial && devOpts[optSerial] ? Object.keys(devOpts[optSerial]).length : 0;
+  if (optScope === 'dev') {
+    const d = devs.find(x => serialOf(x) === optSerial);
+    hint.textContent = (d && (d.name || d.id) || '本机') + '：' + (n ? '已覆盖 ' + n + ' 项，其余跟随全局' : '全部跟随全局');
+  } else {
+    hint.textContent = '改动只影响之后新开的每一路';
+  }
+  $('btnOptClear').hidden = !(optScope === 'dev' && n);
+  [].forEach.call($('optScope').querySelectorAll('button'), b => b.classList.toggle('on', b.dataset.k === optScope));
+}
+// 设备下拉的选项文案只在这里出一次：名字 +（USB / 无线 · 投屏中 / 未连接）
+function devSelHtml(list, curVal, castSet, valOf, emptyText) {
+  if (!list.length) return '<option value="">' + esc(emptyText || '没有设备') + '</option>';
+  return list.map(d => {
+    const v = valOf(d);
+    const tag = (d.via === 'usb' ? 'USB' : '无线') +
+      (castSet && castSet[d.id] ? ' · 投屏中' : (d.online === false ? ' · 未连接' : ''));
+    return `<option value="${esc(v)}" ${v === curVal ? 'selected' : ''}>${esc(d.name || d.id)}（${tag}）</option>`;
+  }).join('');
+}
+function fillOptDev() {
+  const sel = $('fOptDev'); if (!sel) return;
+  const list = devs.filter(d => serialOf(d));
+  if (!list.some(d => serialOf(d) === optSerial)) optSerial = list.length ? serialOf(list[0]) : '';
+  sel.innerHTML = devSelHtml(list, optSerial, null, serialOf, '没有可识别的设备（读不到序列号）');
+  sel.disabled = !list.length;
+}
+function applyOptScope() {
+  fillOptDev();
+  Object.keys(OPTS).forEach(k => writeEl(k, optScope === 'dev' && optSerial ? eff(k, optSerial) : gVal(k)));
+  paintOptScope();
+}
+
+function winOpts(forWindowed, devId) {
+  const ser = serialOf(devs.find(x => x.id === devId) || null);
   const o = { monIndex: String(monIdx) };
-  // 键盘通道和粘贴方式跟场景无关，先挂上，别让全屏那条提前 return 漏掉
-  const kb = $('fKbd'); o.kbd = kb ? kb.value : 'sys';
-  if ($('chkLegacy') && $('chkLegacy').checked) o.legacyPaste = '1';
-  const sc = $('fScreen') ? $('fScreen').value : 'keep';
+  // 一律按"这台设备的生效值"取：控件只是编辑器视图，可能正显示着别的设备的值
+  o.kbd = eff('kbd', ser);
+  if (eff('legacy', ser) === '1') o.legacyPaste = '1';
+  if (eff('norepeat', ser) === '1') o.noKeyRepeat = '1';
+  if (eff('winmemo', ser) !== '1') o.winMemo = '0';
+  const sc = eff('screen', ser);
   if (sc === 'off') o.screenOff = '1';
   else if (sc === 'system') o.keepActive = '0';
-  const buf = $('fBuf') ? $('fBuf').value : '0';
+  o.vcodec = eff('vcodec', ser);
+  o.audioBuffer = eff('abuf', ser);
+  const buf = eff('buf', ser);
   if (buf && buf !== '0') o.buffer = buf;
   if (forWindowed === false) return o;   // 全屏时不给窗口尺寸/边框参数，交给 scrcpy 铺满目标屏
-  if ($('chkTop') && $('chkTop').checked) o.alwaysOnTop = '1';
-  if ($('chkBorderless') && $('chkBorderless').checked) o.borderless = '1';
-  const w = (($('fWinW') && $('fWinW').value) || '').trim();
+  if (eff('top', ser) === '1') o.alwaysOnTop = '1';
+  if (eff('borderless', ser) === '1') o.borderless = '1';
+  const w = eff('winw', ser).trim();
   if (/^\d{2,5}$/.test(w)) o.windowWidth = w;
   return o;
 }
@@ -582,10 +742,19 @@ const api = {
   scan: () => call('scan'),
   monitor: () => call('monitor'),
   state: () => call('state'),
-  launchMirror: (o) => call('launch-mirror', Object.assign({ id: o.id, fullscreen: o.fullscreen ? '1' : '0', size: o.size || '', bitrate: o.bitrate, fps: o.fps }, winOpts(!o.fullscreen))),
-  launchScaled: (o) => call('launch-scaled', Object.assign({ id: o.id, kind: o.kind, factor: String(o.factor || ''), monW: String(o.monW), monH: String(o.monH), bitrate: o.bitrate, fps: o.fps }, winOpts(false))),
-  launchWindow: (o) => call('launch-window', Object.assign({ id: o.id, app: o.app || '', size: o.size, bitrate: o.bitrate, windowWidth: String(o.windowWidth || '0') }, winOpts())),
+  launchMirror: (o) => call('launch-mirror', Object.assign({ id: o.id, fullscreen: o.fullscreen ? '1' : '0', size: o.size || '', bitrate: o.bitrate, fps: o.fps }, winOpts(!o.fullscreen, o.id))),
+  launchScaled: (o) => call('launch-scaled', Object.assign({ id: o.id, kind: o.kind, factor: String(o.factor || ''), monW: String(o.monW), monH: String(o.monH), bitrate: o.bitrate, fps: o.fps }, winOpts(false, o.id))),
+  launchWindow: (o) => call('launch-window', Object.assign({ id: o.id, app: o.app || '', size: o.size, bitrate: o.bitrate, windowWidth: String(o.windowWidth || '0') }, winOpts(undefined, o.id))),
   windows: () => call('windows'),
+  pickFiles: () => call('pick-files'),
+  pushFiles: (o) => call('push-files', { id: o.id, paths: o.paths }),
+  transfers: () => call('transfers'),
+  receiveDir: () => call('receive-dir'),
+  pickReceiveDir: () => call('pick-receive-dir'),
+  resetReceiveDir: () => call('reset-receive-dir'),
+  openReceiveDir: () => call('open-receive-dir'),
+  remoteList: (o) => call('remote-list', { id: o.id, dir: o.dir }),
+  pullFiles: (o) => call('pull-files', { id: o.id, paths: o.paths }),
   closeWindows: () => call('close-windows'),
   sessions: () => call('sessions'),
   sessionStats: (pid, watch) => call('session-stats', { pid: String(pid), watch: watch ? '1' : '0' }),
@@ -604,7 +773,7 @@ const api = {
   vdTemplateDelete: (name) => call('vd-template-delete', { name }),
   appsList: (id) => call('apps-list', { id }),
   appIcon: (id, pkg) => call('app-icon', { id, pkg }),
-  appsLaunch: (o) => call('apps-launch', Object.assign({}, o, winOpts())),
+  appsLaunch: (o) => call('apps-launch', Object.assign({}, o, winOpts(undefined, o.id))),
   restore: (id) => call('restore', { id }),
   restoreDefault: (id) => call('restore-default', { id }),
   kbdProbe: (id) => call('kbd-probe', { id }),
@@ -624,6 +793,14 @@ const api = {
   recentApps: () => call('recent-apps'),
   about: () => call('about'),
   checkUpdate: () => call('check-update'),
+  downloadUpdate: () => call('download-update'),
+  applyUpdate: () => call('apply-update'),
+  codecCheck: (o) => call('codec-check', { id: o.id, codec: o.codec }),
+  dockShow: (o) => call('dock-show', { pid: String(o.pid) }),
+  dockHide: () => call('dock-hide'),
+  dataUsage: () => call('data-usage'),
+  dataClear: () => call('data-clear'),
+  dataOpen: () => call('data-open'),
   saveRewardQr: () => call('save-reward-qr')
 };
 
@@ -654,6 +831,15 @@ function nums(d) {
 }
 
 // 档位表：按设备真实分辨率 + 真实显示器算
+// 电量与机身温度：设备在投屏时采集会降频（不抢视频流的 adb 通道），十分钟内的值才显示
+function powerTxt(d) {
+  if (d.battery === undefined || d.battery === null || d.battery < 0) return '';
+  if (+d.batteryAge > 600) return '';
+  let t = ' · 电量 ' + d.battery + '%';
+  if (d.tempC !== undefined && d.tempC !== null) t += ' · ' + d.tempC + '℃';
+  return t;
+}
+
 function tiersFor(d) {
   if (!d) return [];
   const { pw, ph, cw, ch, dpi } = nums(d);
@@ -672,12 +858,12 @@ function tiersFor(d) {
       tip: k < 1
         ? `<p>${capNote}</p><p>像素来自设备，不插值。要更大得用「高清渲染」。</p>`
         : `<p>设备当前 ${cw}×${ch}，按原尺寸开窗，一个像素对一个像素，不放大。</p><p>想填满屏幕用「高清渲染」。</p>`,
-      run: () => api.launchMirror({ id: d.id, fullscreen: false, size: s[0] + '×' + s[1], bitrate: $('fBitrate').value, fps: $('fFps').value }),
+      run: () => api.launchMirror({ id: d.id, fullscreen: false, size: s[0] + '×' + s[1], bitrate: eff('bitrate', serialOf(d)), fps: eff('fps', serialOf(d)) }),
       cmd: '仅镜像（默认参数）' });
     out.push({ nm: '全屏显示', ds: '隐藏窗口边框铺满屏幕，按 Alt+F 随时切换', size: s, px: 1, cost: '无增加', cls: '',
       raw: true, warn: k < 1,
       tip: (k < 1 ? `<p>${capNote}</p>` : '') + '<p>全屏只是去掉边框，画面像素不变，<b>不会更清楚</b>。要更清楚用「高清渲染」。</p>',
-      run: () => api.launchMirror({ id: d.id, fullscreen: true, size: s[0] + '×' + s[1], bitrate: $('fBitrate').value, fps: $('fFps').value }),
+      run: () => api.launchMirror({ id: d.id, fullscreen: true, size: s[0] + '×' + s[1], bitrate: eff('bitrate', serialOf(d)), fps: eff('fps', serialOf(d)) }),
       cmd: '--fullscreen' });
     return out;
   }
@@ -700,7 +886,7 @@ function tiersFor(d) {
         off: over, warn: clamp, ra: w * h,
         tip: over ? `重绘 ${w}×${h} 已超过显示器 ${mon.w}×${mon.h}，窗口不会更大，再放大只增加设备负担，已停用。`
              : (clamp ? `由于显示器分辨率（${mon.w}×${mon.h}）限制，重绘的 ${w}×${h} 只铺到 ${s[0]}×${s[1]}，没铺满显示器。` : undefined),
-        run: () => api.launchScaled({ id: d.id, kind: 'factor', factor: k, monW: mon.w, monH: mon.h, bitrate: $('fBitrate').value, fps: $('fFps').value }),
+        run: () => api.launchScaled({ id: d.id, kind: 'factor', factor: k, monW: mon.w, monH: mon.h, bitrate: eff('bitrate', serialOf(d)), fps: eff('fps', serialOf(d)) }),
         cmd: 'wm size ' + w + 'x' + h + ' · wm density ' + Math.round(dpi * k) }, extra || {});
     };
     out.push(mk('1.0× 重绘', 1));
@@ -711,13 +897,13 @@ function tiersFor(d) {
       px: kFit * kFit, cost: kFit <= 1 ? '无增加' : '中等负载', cls: kFit <= 1 ? '' : 'hi',
       ra: Math.round(bw * kFit) * Math.round(bh * kFit),
       tip: `<p>取宽、高两个方向较小的比值 ${kFit.toFixed(2)}，保证不变形又能撑到屏幕边界。</p><p>换更大显示器会自动提高。</p>`,
-      run: () => api.launchScaled({ id: d.id, kind: 'fit', monW: mon.w, monH: mon.h, bitrate: $('fBitrate').value, fps: $('fFps').value }),
+      run: () => api.launchScaled({ id: d.id, kind: 'fit', monW: mon.w, monH: mon.h, bitrate: eff('bitrate', serialOf(d)), fps: eff('fps', serialOf(d)) }),
       cmd: 'wm size ' + Math.round(bw * kFit) + 'x' + Math.round(bh * kFit) });
     const fillPx = (mon.w * mon.h) / (pw * ph);
     out.push({ nm: '满屏填充', ds: '把设备分辨率改成显示器分辨率，画面铺满无黑边', size: [mon.w, mon.h], px: fillPx, ra: mon.w * mon.h,
       cost: fillPx > 1.6 ? '高负载' : '略降', cls: fillPx > 1.6 ? 'hi' : '',
       tip: `<p>画面改成 ${mon.w}×${mon.h} 比例，铺满无黑边。</p><p><b>设备自己那块屏会显示异常</b>；部分设备不接受这个尺寸（掌机实测最宽只到物理屏两倍），启动后按实际接受值显示。</p><p>改档位前请先关掉正在用的应用。</p>`,
-      run: () => api.launchScaled({ id: d.id, kind: 'fill', monW: mon.w, monH: mon.h, bitrate: $('fBitrate').value, fps: $('fFps').value }),
+      run: () => api.launchScaled({ id: d.id, kind: 'fill', monW: mon.w, monH: mon.h, bitrate: eff('bitrate', serialOf(d)), fps: eff('fps', serialOf(d)) }),
       cmd: 'wm size ' + mon.w + 'x' + mon.h + ' · --fullscreen' });
     if (isPad) out.forEach(t => { if (t.nm === '1.0× 重绘') t.dim = true; });
     return out;
@@ -745,6 +931,24 @@ function normTier() {
   if (v.indexOf(tier) < 0) { tierRemember = tier < l.length ? tier : null; tier = v[0]; }
 }
 function at() { const l = tiersFor(cur()); normTier(); if (tier >= l.length) tier = 0; return l[tier]; }
+// 按"设备 + 显示器 + 投屏方式"记档位：换显示器或换设备回来时，不用重新挑一遍
+let tierMem = {};
+try { tierMem = JSON.parse(localStorage.getItem('syrTierMem') || '{}') || {}; } catch (e) { tierMem = {}; }
+function tierMemKey(d) { return d ? ((d.name || d.id) + '|' + mon.w + '×' + mon.h + '|' + mode) : ''; }
+function applyTierMemory() {
+  const d = cur(); if (!d) return;
+  const nm = tierMem[tierMemKey(d)]; if (!nm) return;
+  const l = tiersFor(d);
+  const i = l.findIndex(x => x.nm === nm);
+  if (i >= 0 && !l[i].off && i !== tier) tier = i;   // 记的那档被停用就不套
+}
+function saveTierMemory() {
+  const d = cur(); if (!d) return;
+  const l = tiersFor(d); if (tier >= l.length) return;
+  tierMem[tierMemKey(d)] = l[tier].nm;
+  try { localStorage.setItem('syrTierMem', JSON.stringify(tierMem)); } catch (e) { }
+}
+
 function modeDesc() {
   return { mirror: '设备屏幕原样投出，一个窗口。兼容性最好，所有设备都支持。',
     scale: '<p>让设备以更高分辨率重绘画面，同样窗口里更清晰，代价是设备负载明显增加。设备横屏时自动按横屏方向放大。</p><p>会临时修改设备的渲染分辨率；结束投屏后若没有自动恢复，到「显示还原」页点「还原」即可。</p>' }[mode];
@@ -774,7 +978,7 @@ function renderDevs() {
     return `<div class="row ${d.id === devId ? 'on' : ''}" data-id="${esc(d.id)}">
       <span class="ic">${d.via === 'usb' ? IC.usb : IC.wifi}</span>
       <div><div class="nm">${esc(d.name || d.model || d.id)}</div>
-      <div class="mt">${esc(sizeTxt)} · Android ${esc(d.android || '?')} · ${esc(dpiTxt)}</div>${addrRow}</div>
+      <div class="mt">${esc(sizeTxt)} · Android ${esc(d.android || '?')} · ${esc(dpiTxt)}${powerTxt(d)}</div>${addrRow}</div>
       <span class="sp"></span>
       <span class="tag ok">已连接 · ${viaTxt}</span>${disBtn}
       <span class="check"></span></div>`;
@@ -824,7 +1028,7 @@ function renderTiers() {
   note.hidden = hidden <= 0;
   if (hidden > 0)
     note.innerHTML = `已收起 ${hidden} 个不会让画面更大的档位<span class="tip inline">?<span class="bub"><p>这些档位被 ${mon.w}×${mon.h} 的显示器封顶，窗口和留下的档位一样大，只是多花设备负载。</p><p>关掉「收起无效档位」就能全部看到。</p></span></span>`;
-  [].forEach.call($('tiers').querySelectorAll('.tier'), x => x.onclick = () => { if (x.dataset.off === '1') return; tier = +x.dataset.i; tierRemember = null; renderAll(); });
+  [].forEach.call($('tiers').querySelectorAll('.tier'), x => x.onclick = () => { if (x.dataset.off === '1') return; tier = +x.dataset.i; tierRemember = null; saveTierMemory(); renderAll(); });
 }
 function renderOut() {
   const t = at(), live = !!(t && t.size && t.size[0]);
@@ -885,6 +1089,14 @@ function paintPullHint(arr) {
   });
   [].slice.call(pullNotified).forEach(k => { if (!now.has(k)) pullNotified.delete(k); });
 }
+// 打字条是可选的：开关关掉或这一路结束了就消失；全屏档下方没有空间，不挂条
+async function syncDocks(arr) {
+  const on = $('chkTypeDock') && $('chkTypeDock').checked;
+  if (!on) { await api.dockHide(); return; }
+  const list = (arr || []).filter(x => !/全屏/.test(x.mode || ''));
+  for (const x of list) { try { await api.dockShow({ pid: x.pid }); } catch (e) { } }
+}
+
 async function renderWins() {
   const list = await api.sessions();
   const box = $('castList');
@@ -904,9 +1116,10 @@ async function renderWins() {
       <div><div class="cn">${esc(x.deviceName || x.deviceId)}</div>
       <div class="cm">${esc(x.mode)} · ${esc(x.size || '—')} · ${esc(x.startedAt)}${x.kbd === 'hw' ? ' · 物理键盘' : ''}</div></div>
       <span class="sp"></span>
-      <button class="casti${on ? ' on' : ''}" data-stat="${x.pid}" title="查看这一路的网络诊断" aria-label="网络诊断" aria-expanded="${on ? 'true' : 'false'}">i</button>
+      <button class="casti${on ? ' on' : ''}" data-stat="${x.pid}" title="这一路的诊断与打字发送" aria-label="诊断与打字" aria-expanded="${on ? 'true' : 'false'}">i</button>
       <button class="b2" data-pid="${x.pid}">关闭</button></div>`;
   }).join('');
+  syncDocks(arr);
   if (!box.__wired) {
     box.__wired = true;
     box.addEventListener('click', e => {
@@ -938,6 +1151,9 @@ async function renderConn() {
     <button class="b2" id="btnDoReset">恢复默认</button></div>
     <div class="desc" style="margin-top:8px">「还原」写回上次记录的原状态。如果这份记录本身就是放大后的尺寸，还原不会有变化；要直接回到设备自己的物理分辨率和显示大小，用「恢复默认」。</div>`;
   const pickId = () => {
+    // 这一页有自己的设备选择；没选过就沿用「投屏」页那台，再退到还原记录里的地址
+    const bySel = devs.find(d => d.id === connDevId);
+    if (bySel) return bySel.id;
     const d = cur();
     return (d && d.id) || (st && st.id) || '';
   };
@@ -1002,6 +1218,145 @@ async function renderDiag() {
   wireDiagRetry(box);
   paintU2W();
 }
+// 文件互传自己记设备：默认挑"最新在投的那台"，省得回投屏页切换
+let fileDevId = '';
+function fileDev() { return devs.find(d => d.id === fileDevId) || null; }
+function pickFileDev(sessions) {
+  const online = devs.filter(d => d.online !== false);
+  const list = Array.isArray(sessions) ? sessions : [];
+  // 投屏中的设备优先，取启动时间最晚的一路
+  for (let i = list.length - 1; i >= 0; i--) {
+    const id = list[i].deviceId;
+    if (id && devs.some(d => d.id === id)) return id;
+  }
+  if (devs.some(d => d.id === devId)) return devId;              // 其次沿用投屏页选的那台
+  return online.length ? online[0].id : (devs.length ? devs[0].id : '');
+}
+async function renderFiles(keep) {
+  const sel = $('fFileDev'); if (!sel) return;
+  let sessions = [];
+  try { const r = await api.sessions(); sessions = Array.isArray(r) ? r : []; } catch (e) { }
+  if (!keep || !devs.some(d => d.id === fileDevId)) fileDevId = pickFileDev(sessions);
+  const casting = {};
+  sessions.forEach(x => { if (x.deviceId) casting[x.deviceId] = true; });
+  sel.innerHTML = devSelHtml(devs, fileDevId, casting, d => d.id);
+  sel.disabled = !devs.length;
+  paintPush();
+  loadXfer();
+  loadRecv();
+  const box0 = $('remoteBox');
+  if (box0 && !$('fRemoteDir').value && !box0.innerHTML) box0.innerHTML = '<div class="empty">选个目录就列出手机里的文件。</div>';
+}
+
+function renderXfer(r) {
+  const box = $('xferBox'); if (!box) return;
+  const items = (r && r.items) || [];
+  if (!items.length) { box.innerHTML = '<div class="empty">还没有传输记录。</div>'; return; }
+  box.innerHTML = items.map(x => `<div class="row" style="cursor:default">
+      <div><div class="nm">${x.kind === 'to' ? '→ 发到手机' : '← 取回电脑'} ${esc(x.name || '')}</div>
+      <div class="mt">${esc(x.at || '')} · ${esc(x.dev || '')}${x.kb ? ' · ' + fmtMb((+x.kb) * 1024) : ''}${x.ok ? '' : ' · 失败'}</div>
+      ${x.ok ? '' : `<div class="addr">${esc(x.note || '')}</div>`}</div>
+    </div>`).join('');
+}
+async function loadXfer() { try { renderXfer(await api.transfers()); } catch (e) { } }
+// 接收文件夹可自定义；记下的路径不存在（换盘、拔移动硬盘）时后端自动退回默认
+async function loadRecv() {
+  try {
+    const r = await api.receiveDir(); if (!r || !r.ok) return;
+    const hint = $('recvHint');
+    hint.textContent = '取回的文件放在 ' + (r.dir || '—') + (r.custom ? '（自定义）' : '（默认）');
+    hint.title = r.dir || '';
+    $('btnRecvReset').hidden = !r.custom;
+  } catch (e) { }
+}
+
+function fmtMb(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round(n / 1024) + ' KB'; }
+function fmtDate(sec) {
+  const d = new Date(sec * 1000);
+  if (isNaN(d.getTime())) return '';
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function renderRemote(r) {
+  const box = $('remoteBox'), msg = $('pushMsg');
+  const items = (r && r.items) || [];
+  $('btnPull').disabled = items.length === 0;
+  if (!items.length) {
+    box.innerHTML = '<div class="empty">这个目录里没有文件。</div>';
+    return;
+  }
+  box.innerHTML = items.map(x => `<label class="row" style="cursor:pointer">
+      <input type="checkbox" value="${esc(x.path)}" style="flex:0 0 auto">
+      <div><div class="nm">${esc(x.name)}</div><div class="mt">${fmtMb(x.size || 0)} · ${fmtDate(x.mtime || 0)}</div></div>
+    </label>`).join('');
+  msg.className = 'wm';
+  msg.textContent = r.dir + ' 里最近 ' + items.length + ' 项；取回会放到 ' + (r.recv || '下载/水月清影');
+}
+async function doRemoteList() {
+  const dir = $('fRemoteDir').value;
+  if (!dir) { $('remoteBox').innerHTML = '<div class="empty">选个目录就列出手机里的文件。</div>'; $('btnPull').disabled = true; return; }
+  const d = fileDev(); if (!d) return toast('没有可选的设备', true);
+  const msg = $('pushMsg');
+  msg.className = 'wm'; msg.textContent = '正在列 ' + dir + '…';
+  try { renderRemote(await api.remoteList({ id: d.id, dir })); }
+  catch (e) { $('remoteBox').innerHTML = ''; msg.className = 'wm bad'; msg.textContent = '列目录失败：' + ((e && e.message) || e); }
+}
+async function doPullFiles() {
+  const d = fileDev(); if (!d) return toast('没有可选的设备', true);
+  const box = $('remoteBox'), msg = $('pushMsg'), btn = $('btnPull');
+  const paths = [].slice.call(box.querySelectorAll('input:checked')).map(i => i.value);
+  if (!paths.length) { msg.className = 'wm'; msg.textContent = '先勾上要取回的文件。'; return; }
+  btn.disabled = true; btn.textContent = '取回中…';
+  msg.className = 'wm'; msg.textContent = '正在取回 ' + paths.length + ' 个文件，进度在右下角…';
+  try {
+    const r = await api.pullFiles({ id: d.id, paths });
+    const bad = ((r && r.items) || []).filter(x => !x.ok);
+    msg.className = 'wm' + (r && r.ok ? '' : ' bad');
+    msg.textContent = (r && r.ok ? ('都取回来了，放在 ' + (r.dir || '下载/水月清影'))
+      : ('有 ' + bad.length + ' 个没成功（成功 ' + ((r && r.done) || 0) + ' 个）'))
+      + (bad.length ? '：' + bad.map(b => (b.name || '') + ' — ' + (b.text || '失败')).join('；') : '');
+  } catch (e) { msg.className = 'wm bad'; msg.textContent = '取回失败：' + ((e && e.message) || e); }
+  btn.disabled = false; btn.textContent = '取回所选';
+  loadXfer();
+}
+
+function paintPush() {
+  const btn = $('btnPush'), msg = $('pushMsg');
+  if (!btn || !msg) return;
+  const d = fileDev();
+  btn.disabled = !d;
+  btn.textContent = '选文件并发送';
+  if (!d) { msg.className = 'wm'; msg.textContent = '没有可选设备：先在「投屏」页连上一台。'; return; }
+  msg.className = 'wm';
+  msg.textContent = '文件会放进「' + (d.name || d.id) + '」的 Download 目录。';
+}
+async function doPushFiles() {
+  const d = fileDev(); if (!d) return toast('没有可选的设备', true);
+  const btn = $('btnPush'), msg = $('pushMsg');
+  let picked;
+  try { picked = await api.pickFiles(); } catch (e) { return; }
+  if (!picked || !picked.paths || !picked.paths.length) return;   // 取消选择不留话，弹都弹过了
+  const paths = picked.paths;
+  btn.disabled = true;
+  msg.className = 'wm';
+  msg.textContent = '正在发送 ' + paths.length + ' 个文件…（几十兆的按无线速度要等一会儿）';
+  try {
+    const r = await api.pushFiles({ id: d.id, paths });
+    const items = (r && r.items) || [];
+    const bad = items.filter(x => !x.ok);
+    if (r && r.ok) msg.className = 'wm';
+    else msg.className = 'wm bad';
+    msg.textContent = (r && r.ok ? ('都发好了：' + r.done + '/' + r.total + ' 个，在手机的 ' + (r.dir || 'Download') + ' 里')
+      : ('有 ' + bad.length + ' 个没发出去（成功 ' + ((r && r.done) || 0) + ' 个）'))
+      + (bad.length ? '：' + bad.map(b => (b.name || '') + ' — ' + (b.text || '失败')).join('；') : '');
+  } catch (e) {
+    msg.className = 'wm bad';
+    msg.textContent = '发送失败：' + ((e && e.message) || e);
+  }
+  btn.disabled = false;
+  btn.textContent = '选文件并发送';
+  loadXfer();
+}
+
 function paintU2W() {
   const btn = $('btnU2W'), msg = $('u2wMsg');
   const d = cur();
@@ -1201,10 +1556,24 @@ function switchPage(k) {
   $('outPanel').style.display = k === 'cast' ? '' : 'none';
   if (k !== 'cast' && statsPid) closeStats();
   if (k === 'wins') { renderVdTemplates(); renderVdInfo(); renderApps(); renderRecent(); renderWins(); }
-  if (k === 'conn') renderConn();
+  if (k === 'conn') { fillConnDev(); renderConn(); }
+  if (k === 'opts') applyOptScope();
   if (k === 'diag') renderDiag();
+  if (k === 'files') renderFiles();
   if (k === 'cast') paintU2W();
 }
+// 显示还原页的设备选择（和参数归属页共用"按设备"这套思路）
+let connDevId = '';
+function fillConnDev() {
+  const sel = $('fConnDev'); if (!sel) return;
+  if (!devs.some(d => d.id === connDevId)) {
+    const c = cur();
+    connDevId = c ? c.id : (devs.length ? devs[0].id : '');
+  }
+  sel.innerHTML = devSelHtml(devs, connDevId, null, d => d.id);
+  sel.disabled = !devs.length;
+}
+
 let lastPendingRestore = '';
 async function refresh() {
   const r = await api.scan();
@@ -1219,6 +1588,7 @@ async function refresh() {
   if (devId && !devs.find(d => d.id === devId)) devId = null; // 不自动选中，由用户点击设备卡片选择
   // 这里只兜底越界和被收起：后台每几秒刷一次设备列表，不能把用户选的档位冲回第一项
   if (tier >= tiersFor(cur()).length) tier = 0; else normTier();
+  applyTierMemory();
   // 断开时没还原成功：设备回来后后台会自动补；一直没回来就提醒一次，指出两条路
   if (r.restorePending) {
     if (lastPendingRestore !== r.restorePending) {
@@ -1228,7 +1598,7 @@ async function refresh() {
   } else lastPendingRestore = '';
   // 后台事件（自动重连之类）没地方推，扫描时捎带回来，弹一次
   if (r.notice) toast(r.notice);
-  renderAll(); renderConn(); renderWins();
+  renderAll(); fillConnDev(); renderConn(); renderWins();
   if (wasSel && gone.length) toast('设备已断开：' + (gone[0].name || gone[0].id), true);
   maybeAutoReconnect();
 }
@@ -1309,8 +1679,13 @@ function wifiRowHtml(f) {
   const reason = f.reason || '';
   let tagText = '', tagOk = false;
   if (!isKnown) {
-    tagText = f.kind === 'connect' ? '可直连' : '需配对';
-    tagOk = f.kind === 'connect';
+    // 后端扫描时已经对每条广播真连过一次再给 kind：只有连通过才是「可直连」。
+    // 广播本身只能证明「手机开着无线调试」，跟这台电脑有没有被授权无关。
+    const k = f.kind || 'pairing';
+    if (k === 'connect') { tagText = '可直连'; tagOk = true; }
+    else if (k === 'needspair') tagText = '需重新配对';
+    else if (k === 'unreachable') tagText = '端口不通';
+    else tagText = '需配对';
   }
   else if (f.state === 'gone') tagText = reason === 'ipUsed' ? 'IP 被占用' : '机器没回应';
   else if (reason === 'moved') tagText = 'IP 变了';
@@ -1488,18 +1863,21 @@ function fillWifiAddr(addr, kind) {
   const [ip, port] = String(addr || '').split(':');
   $('wifiIp').value = ip || '';
   $('wifiPort').value = (port && port !== '0') ? port : '';
+  const needPair = kind === 'pairing' || kind === 'needspair';
   const m = $('wifiMsg'); m.className = 'wm';
   m.textContent = '已填入 ' + (ip || '') + (port ? ':' + port : '')
-    + (kind === 'pairing'
-      ? '。这台还没配对：把手机无线调试页上的配对码填进「配对码」，再点下面的「连接」。'
-      : '。核对后点下面的「连接」。');
-  (kind === 'pairing' ? $('wifiCode') : $('wifiPort')).focus();
+    + (kind === 'needspair'
+      ? '。这台手机不认本机密钥了（配对失效）：在手机上打开「无线调试 → 使用配对码配对设备」，把配对码填进「配对码」再点「连接」，配对端口会自动找。'
+      : (kind === 'pairing'
+        ? '。这台还没配对：把手机无线调试页上的配对码填进「配对码」，再点下面的「连接」。'
+        : '。核对后点下面的「连接」。'));
+  (needPair ? $('wifiCode') : $('wifiPort')).focus();
 }
 async function wifiQuickConnect(addr, kind) {
   fillWifiAddr(addr, kind);
-  if (kind === 'pairing' && !$('wifiCode').value.trim()) {
+  if ((kind === 'pairing' || kind === 'needspair') && !$('wifiCode').value.trim()) {
     const m = $('wifiMsg'); m.className = 'wm bad';
-    m.textContent = '这台设备还没配对过：把手机无线调试页上的配对码填进「配对码」框，再点一次「连接」。配对成功后以后不用再输。';
+    m.textContent = '这台需要配对：先打开手机上「无线调试 → 使用配对码配对设备」的弹窗，把 6 位配对码填进「配对码」框，再点一次「连接」。配对成功后以后不用再输。';
     return;
   }
   wifiGo();
@@ -1559,9 +1937,28 @@ $('btnStop').onclick = async () => {
     toast(cb.checked ? '结束投屏后会还原设备参数' : '结束投屏后保持当前分辨率', false);
   };
 })();
+[].forEach.call($('optScope').querySelectorAll('button'), b => b.onclick = () => {
+  optScope = b.dataset.k;
+  localStorage.setItem('syrOptScope', optScope);
+  applyOptScope();
+});
+$('fOptDev').onchange = e => { optSerial = e.target.value; applyOptScope(); };
+$('btnOptClear').onclick = () => {
+  if (!optSerial) return;
+  delete devOpts[optSerial];
+  try { localStorage.setItem('syrDevOpts', JSON.stringify(devOpts)); } catch (e) { }
+  applyOptScope();
+  toast('这台设备的覆盖已清除，全部跟随全局');
+};
+
 $('btnGo').onclick = async () => {
   const t = at(); if (!t || !t.run) { toast('先在设备列表里点选一台设备', true); return; }
+  saveTierMemory();
   $('btnGo').disabled = true; $('btnGo').textContent = '启动中…';
+  // 选了 H.265 但还没为这台设备确认过：现在问一次，不过就按 H.264 起
+  if (($('fVCodec') && $('fVCodec').value === 'h265') && codecOk !== 'h265') {
+    codecOk = (await ensureH265(cur())) ? 'h265' : 'h264';
+  }
   try {
     const r = await t.run();
     if (r && r.error) toast(r.error, true);
@@ -1577,7 +1974,21 @@ $('btnVdClean').onclick = vdClean;
 $('btnBackCast').onclick = () => switchPage('cast');
 $('btnDiagRefresh').onclick = renderDiag;
 $('btnU2W').onclick = doUsbToWireless;
-$('btnTmplSave').onclick = tmplSave;
+$('btnPush').onclick = doPushFiles;
+$('btnRecvDir').onclick = async () => { try { await api.openReceiveDir(); } catch (e) { } };
+$('btnRecvSet').onclick = async () => {
+  try {
+    const r = await api.pickReceiveDir();
+    if (r && r.ok) { toast('取回的文件以后放到 ' + (r.dir || '')); await loadRecv(); }
+  } catch (e) { }
+};
+$('btnRecvReset').onclick = async () => {
+  try { const r = await api.resetReceiveDir(); if (r && r.ok) { toast(r.text || '已回到默认位置'); await loadRecv(); } } catch (e) { }
+};
+$('fFileDev').onchange = e => { fileDevId = e.target.value; $('remoteBox').innerHTML = ''; $('btnPull').disabled = true; paintPush(); };
+$('btnPull').onclick = doPullFiles;
+$('fConnDev').onchange = e => { connDevId = e.target.value; renderConn(); };
+$('fRemoteDir').onchange = () => { $('remoteBox').innerHTML = ''; $('btnPull').disabled = true; doRemoteList(); };$('btnTmplSave').onclick = tmplSave;
 $('btnTmplDel').onclick = tmplDelete;
 $('btnAppsRefresh').onclick = renderApps;
 $('appFilter').addEventListener('input', paintApps);
@@ -1590,33 +2001,52 @@ $('fVd').onchange = () => {
 (function () {
   const top = $('chkTop'), bd = $('chkBorderless'), w = $('fWinW');
   if (!top) return;
-  top.checked = localStorage.getItem('syrTop') === '1';
-  // 默认改成有边框：旧版本的 syrBorderless 不再沿用，换新键；想无边框的人重新勾一次
-  bd.checked = localStorage.getItem('syrBorderlessDefault') === '1';
-  w.value = localStorage.getItem('syrWinW') || '';
-  top.onchange = () => localStorage.setItem('syrTop', top.checked ? '1' : '0');
-  bd.onchange = () => localStorage.setItem('syrBorderlessDefault', bd.checked ? '1' : '0');
-  w.onchange = () => localStorage.setItem('syrWinW', w.value.trim());
+  // 值由 applyOptScope 统一填（全局或本机覆盖），这里只管绑定
+  top.onchange = () => optSet('top', top.checked ? '1' : '0');
+  bd.onchange = () => optSet('borderless', bd.checked ? '1' : '0');
+  w.onchange = () => optSet('winw', w.value.trim());
   const lp = $('chkLegacy'), kb = $('fKbd');
   lp.checked = localStorage.getItem('syrLegacyPaste') === '1';
-  lp.onchange = () => localStorage.setItem('syrLegacyPaste', lp.checked ? '1' : '0');
+  lp.onchange = () => optSet('legacy', lp.checked ? '1' : '0');
+  const nr = $('chkNoRepeat');
+  if (nr) { nr.onchange = () => optSet('norepeat', nr.checked ? '1' : '0'); }
+  const abf = $('fABuf');
+  if (abf) { abf.onchange = () => optSet('abuf', abf.value); }
+  const vcsel = $('fVCodec');
+  if (vcsel) {
+    codecOk = 'h264';          // 没验证过之前一律按 H.264 开，避免带着没确认的编码去启动
+    vcsel.onchange = async () => {
+      optSet('vcodec', vcsel.value);
+      codecOk = 'h264';
+      if (vcsel.value !== 'h265') return;
+      const d = cur();
+      if (!d) { toast('没选设备，先按 H.264 开；到「投屏」页选中设备后会在启动前确认 H.265', true); return; }
+      await ensureH265(d);
+    };
+  }
+  const wm = $('chkWinMemo');
+  if (wm) { wm.checked = localStorage.getItem('syrWinMemo') !== '0'; wm.onchange = () => optSet('winmemo', wm.checked ? '1' : '0'); }
+  const td = $('chkTypeDock');
+  if (td) {
+    td.checked = localStorage.getItem('syrTypeDock') === '1';
+    td.onchange = async () => {
+      optSet('typedock', td.checked ? '1' : '0');
+      if (!td.checked) await api.dockHide(); else renderWins();
+    };
+  }
   const sc = $('fScreen');
   if (sc) {
     // 旧版的「不让设备息屏」勾掉过的人迁移成「交给设备」，其余保持常亮
-    let sv = localStorage.getItem('syrScreen');
-    if (!sv) sv = localStorage.getItem('syrKeepAwake') === '0' ? 'system' : 'keep';
-    sc.value = sv;
-    localStorage.setItem('syrScreen', sv);
-    sc.onchange = () => localStorage.setItem('syrScreen', sc.value);
+    if (localStorage.getItem('syrScreen') === null && localStorage.getItem('syrKeepAwake') === '0')
+      localStorage.setItem('syrScreen', 'system');
+    sc.onchange = () => optSet('screen', sc.value);
   }
   const buf = $('fBuf');
   if (buf) {
-    buf.value = localStorage.getItem('syrBuf') || '0';
-    buf.onchange = () => localStorage.setItem('syrBuf', buf.value);
+    buf.onchange = () => optSet('buf', buf.value);
   }
-  kb.value = localStorage.getItem('syrKbd') || 'sys';
   kb.onchange = () => {
-    localStorage.setItem('syrKbd', kb.value);
+    optSet('kbd', kb.value);
     if (kb.value === 'hw' && kbdUhid === false)
       toast('这台设备没有物理键盘通道，按键可能没反应；要打中文改回「系统注入」，或在电脑上复制后到投屏窗口里按 Alt+V。', true);
   };
@@ -1644,7 +2074,8 @@ async function probeKbd(id) {
 }
 $('chkAutoRe').checked = localStorage.getItem('syrAutoRe') !== '0';
 $('chkAutoRe').onchange = () => localStorage.setItem('syrAutoRe', $('chkAutoRe').checked ? '1' : '0');
-$('fBitrate').onchange = renderOut; $('fFps').onchange = renderOut;
+$('fBitrate').onchange = () => { optSet('bitrate', $('fBitrate').value); renderOut(); };
+$('fFps').onchange = () => { optSet('fps', $('fFps').value); renderOut(); };
 
 /* ── 关于、打赏与更新 ── */
 async function openAbout() {
@@ -1653,10 +2084,44 @@ async function openAbout() {
     $('aboutMeta').textContent = '投屏引擎 scrcpy · ' + ((r && r.license) || '');
     $('upVer').textContent = (r && r.version) || '—';
   } catch (e) { }
+  fillDataUsage();
   const msg = $('upMsg');
   msg.className = 'ab-up-msg'; msg.innerHTML = '';
   $('aboutModal').hidden = false;
 }
+
+// 一键更新：下载 → 校验 → 关掉程序由脚本覆盖并重启；校验不过绝不动安装目录
+let updVer = '';
+$('upMsg').addEventListener('click', async e => {
+  const dl = e.target.closest('button[data-act="dl"]');
+  if (dl) {
+    dl.disabled = true; dl.textContent = '下载中…';
+    const msg = $('upMsg');
+    msg.innerHTML = '正在下载并校验 <b>' + esc(updVer) + '</b>…（进度在右下角）';
+    try {
+      const r = await api.downloadUpdate();
+      if (r && r.ready) {
+        msg.className = 'ab-up-msg show ok';
+        msg.innerHTML = esc(updVer) + ' 已下载并校验通过。<div class="wr" style="margin-top:8px;gap:8px">'
+          + '<button class="b2" data-act="apply">关闭程序并更新</button>'
+          + '<span style="align-self:center;color:var(--text-3);font-size:11px">会关掉程序和所有投屏窗口</span></div>';
+      } else {
+        msg.className = 'ab-up-msg show bad';
+        msg.textContent = (r && (r.text || r.error)) || '下载失败';
+        e.target.closest('.ab-up-msg').insertAdjacentHTML('beforeend', '<div class="wr" style="margin-top:8px"><button class="b2" data-act="dl">重试下载</button></div>');
+      }
+    } catch (err) {
+      msg.className = 'ab-up-msg show bad'; msg.textContent = '下载失败：' + ((err && err.message) || err);
+    }
+    return;
+  }
+  const ap = e.target.closest('button[data-act="apply"]');
+  if (ap) {
+    ap.disabled = true; ap.textContent = '更新中，程序即将退出…';
+    try { const r = await api.applyUpdate(); if (!r || !r.ok) { ap.disabled = false; ap.textContent = '关闭程序并更新'; toast((r && r.error) || '没能开始更新', true); } }
+    catch (err) { ap.disabled = false; ap.textContent = '关闭程序并更新'; toast('没能开始更新：' + ((err && err.message) || err), true); }
+  }
+});
 
 $('btnCheckUpd').onclick = async () => {
   const btn = $('btnCheckUpd'), msg = $('upMsg');
@@ -1670,7 +2135,9 @@ $('btnCheckUpd').onclick = async () => {
       msg.className = 'ab-up-msg show new';
       msg.innerHTML = '发现新版本 <b>' + esc(u.versionName || '') + '</b>' + mb + (u.published ? ' · ' + esc(u.published) : '')
         + (u.notes ? '<div class="ab-notes">' + esc(u.notes) + '</div>' : '')
-        + (u.url ? '<a class="ab-go" href="' + esc(u.url) + '" data-ext>前往下载 →</a>' : '');
+        + '<div class="wr" style="margin-top:8px;gap:8px"><button class="b2" data-act="dl">下载并校验</button>'
+        + '<span class="ab-go" data-ext data-url="' + esc(u.url || '') + '" style="align-self:center">自己下载 ↗</span></div>';
+      updVer = u.versionName || '';
     } else if (r && r.ok) {
       msg.className = 'ab-up-msg show ok';
       msg.textContent = '已经是最新版（' + (r.local || '') + '）';
@@ -1682,6 +2149,33 @@ $('btnCheckUpd').onclick = async () => {
     msg.className = 'ab-up-msg show bad'; msg.textContent = '检查失败：' + e.message;
   }
   btn.disabled = false; btn.textContent = '检查更新';
+};
+
+// 投屏现场和运行日志会一直长，关于页里给出占用与就地清理，不用人去翻目录
+async function fillDataUsage() {
+  const el = $('dataInfo'); if (!el) return;
+  try {
+    const d = await api.dataUsage();
+    if (!d) { el.textContent = '—'; return; }
+    el.textContent = '现场 ' + (d.sceneCount || 0) + ' 份 · 共 ' + (d.totalMb || 0) + ' MB';
+    el.title = '投屏现场 ' + (d.sceneMb || 0) + ' MB · 运行日志 ' + (d.debugMb || 0) + ' MB · 网页缓存 ' + (d.webMb || 0) + ' MB\n'
+      + '超过 20 份或 14 天的现场，程序启动时会自动清掉';
+  } catch (e) { el.textContent = '—'; }
+}
+$('btnDataOpen').onclick = () => { api.dataOpen(); };
+$('btnDataClear').onclick = async e => {
+  const b = e.currentTarget;
+  b.disabled = true; b.textContent = '清理中…';
+  try {
+    const d = await api.dataClear();
+    await fillDataUsage();
+    const m = $('upMsg');
+    if (m && d && d.text) { m.className = 'ab-up-msg show ok'; m.textContent = d.text; }
+  } catch (err) {
+    const m = $('upMsg');
+    if (m) { m.className = 'ab-up-msg show bad'; m.textContent = '清理失败：' + ((err && err.message) || err); }
+  }
+  b.disabled = false; b.textContent = '清理';
 };
 
 function closeAbout() { $('aboutModal').hidden = true; }
@@ -1718,7 +2212,7 @@ function renderMonPicker() {
   sel.innerHTML = monitors.map(m => `<option value="${m.index}">${esc(monLabel(m))}</option>`).join('');
   sel.value = String(monIdx);
   sel.onchange = () => {
-    monIdx = parseInt(sel.value, 10) || 0;
+    monIdx = parseInt(sel.value, 10) || 0; saveTierMemory(); applyTierMemory();
     applyMonSel();
     localStorage.setItem('syrMon', String(monIdx));
     renderAll();
@@ -1901,7 +2395,14 @@ function renderStats(r) {
 
   const stale = $('spStale');
   stale.className = 'sp-stale';
-  if (d.available === false) {
+  if (r.adopted) {
+    // 接管窗口：我们没接上它的标准输出，也认不出设备号时连设备侧都采不了，
+    // 与其显示一排"-"让人以为坏了，不如把原因写在最上面
+    stale.hidden = false;
+    stale.textContent = r.deviceId
+      ? '这一路是程序重启前就开着的窗口：设备侧和网络数据照常采，但接不上它的输出，帧率、编码和配置读不到。要完整数据，关掉这一路重开即可。'
+      : '这一路是程序重启前就开着的窗口，没认出它是哪台设备（同型号连着两台，或它已经断开）：这里只能看见和关闭。到「投屏」页选设备重开一路，数据才全。';
+  } else if (d.available === false) {
     stale.hidden = false;
     stale.textContent = '正在采集设备侧数据（约 1–5 秒）' + (d.err ? '：' + d.err : '');
   } else if (d.stale) {
@@ -1926,9 +2427,11 @@ function renderStats(r) {
   html += spRow('实际帧率', fps.available
     ? (num(fps.cur, 0) + ' 帧 · 跳 ' + (fps.skippedLast || 0) + '/秒')
     : '暂无数据（等引擎输出）', fps.available ? (fps.cur < 20 ? 'warn' : 'ok') : 'dim');
-  html += spRow('编解码', esc((cfg.videoCodec || '—') + (cfg.audio === 'on'
+  // 请求的编码和实际用的不一致（设备没有该编码器时引擎会退回），标黄显示，别让它悄悄过去
+  const vcodecDown = cfg.videoCodecCfg && cfg.videoCodec && cfg.videoCodecCfg !== cfg.videoCodec;
+  html += spRow('编解码', esc((vcodecDown ? cfg.videoCodecCfg + ' → ' + cfg.videoCodec : (cfg.videoCodec || '—')) + (cfg.audio === 'on'
     ? ' / ' + (cfg.audioCodecActual || cfg.audioCodec || '—') + ' ' + (cfg.audioKbps || '')
-    : ' / 无音频')));
+    : ' / 无音频')), vcodecDown ? 'warn' : '');
   const streamTxt = r.streamSize ? String(r.streamSize).replace('x', '×') : '—';
   html += spRow('采集 / 窗口', esc(streamTxt + (r.size ? ' · 窗口 ' + r.size : '')), '');
   html += spRow('实测吞吐', d.available ? (num(phy.txMbps, 1) + ' Mbps') : '—', '');
@@ -1945,7 +2448,7 @@ function renderStats(r) {
     html += spRow('丢包（60 秒）', num(host.lossPct, 1) + '%', lossCls);
     html += pingPts.length ? spark(pingPts, { min: 5, color: 'var(--accent-2)' }) : '';
     html += spRow('TCP', esc(host.tcpStates || (host.tcpConns ? host.tcpConns + ' 条' : '—')), host.tcpConns ? 'ok' : 'dim');
-    html += spRow('投屏进程 CPU', num(host.cpuPct, 1) + '%', host.cpuPct >= 60 ? 'warn' : '');
+    html += spRow('投屏进程 CPU', num(host.cpuPct, 1) + '%（单核）', host.cpuPct >= 60 ? 'warn' : '');
   }
   html += '</div>';
 
@@ -1955,9 +2458,10 @@ function renderStats(r) {
     html += spRow('信号 / 链路', (wifi.rssiDbm || '—') + ' dBm · ' + (wifi.linkMbps || '—') + ' Mbps', rssiCls);
     html += spRow('频段', esc((wifi.band || '—') + (wifi.freqMhz ? ' · ' + wifi.freqMhz + ' MHz' : '')));
     html += spRow('热点', esc(wifi.ssid || '—'));
-    html += spRow('重试 / 丢失', num(phy.retriedPerSec, 1) + ' / ' + num(phy.lostPerSec, 1) + ' 包/秒',
-      (phy.retriedPerSec > 10 || phy.lostPerSec > 0) ? 'warn' : '');
-    html += spRow('累计重试率', num(phy.retryRatioPct, 1) + '%', phy.retryRatioPct >= 20 ? 'warn' : '');
+    html += spRow('重试 / 丢失（设备上报）', num(phy.retriedPerSec, 1) + ' / ' + num(phy.lostPerSec, 1) + ' 包/秒 参考', 'dim');
+    // 这几个数来自设备上报的 Wi-Fi 计数：实测一加13 持续上行 250MB 时它十几秒不动，
+    // 所以只当参考、不标警告；判断这条流有没有重传看下面的隧道 RTO 和 Ping 抖动
+    html += spRow('重试率（连接以来）', num(phy.retryRatioPct, 1) + '% 参考', 'dim');
     html += retryPts.length ? spark(retryPts, { min: 1, color: 'var(--warn)' }) : '';
     html += spRow('adb 隧道', esc('RTO ' + (tcp.rto || '—') + 's · cwnd ' + (tcp.cwnd || '—') + (tcp.retrans ? ' · 重传 ' + tcp.retrans : '')));
   } else {
@@ -2009,7 +2513,11 @@ function buildDiagText(r) {
   lines.push('水月清影 · 投屏诊断');
   lines.push('设备: ' + (r.deviceName || r.deviceId) + ' (' + r.deviceId + ')');
   lines.push('模式: ' + r.mode + ' · ' + r.size + ' · 已运行 ' + (r.uptimeSec || 0) + 's · 重连 ' + (r.retryGen || 0) + ' 次');
-  lines.push('配置: ' + (cfg.bitrateLabel || '—') + ' / ' + (cfg.maxFps || '—') + 'fps / 缓冲 ' + (cfg.videoBuffer || '0') + 'ms / 音频 ' + (cfg.audio || '—') + ' ' + (cfg.audioCodec || '') + ' ' + (cfg.audioKbps || ''));
+  // 实际编码必须进文本：只有面板上显示的话，复制出来的对比就看不出 H.265 到底有没有生效
+  const vcActual = cfg.videoCodec || '—';
+  const vcWant = cfg.videoCodecCfg && cfg.videoCodecCfg !== cfg.videoCodec ? '（请求 ' + cfg.videoCodecCfg + '，实际退回 ' + vcActual + '）' : '';
+  lines.push('配置: ' + (cfg.bitrateLabel || '—') + ' / ' + (cfg.maxFps || '—') + 'fps / 视频缓冲 ' + (cfg.videoBuffer || '0') + 'ms / 音频缓冲 ' + (cfg.audioBuffer || '50') + 'ms / 音频 ' + (cfg.audio || '—') + ' ' + (cfg.audioCodec || '') + ' ' + (cfg.audioKbps || ''));
+  lines.push('视频编码: ' + vcActual + vcWant);
   lines.push('实际帧率: ' + (fps.available ? fps.cur + ' fps' : '无数据') + ', 跳帧 ' + fps.skippedLast + '/s, 每分钟 ' + fps.skippedPerMin);
   lines.push('采集/窗口: ' + (r.streamSize || '—') + ' / ' + (r.size || '—') + (cfg.maxSize ? ' (max-size=' + cfg.maxSize + ')' : ''));
   lines.push('吞吐(设备 wlan0): ' + (phy.txMbps || 0) + ' Mbps');
@@ -2018,7 +2526,7 @@ function buildDiagText(r) {
   lines.push('投屏进程 CPU: ' + (host.cpuPct || 0) + '%');
   if (d.available) {
     lines.push('Wi-Fi: ' + (wifi.ssid || '—') + ' ' + (wifi.rssiDbm || 0) + 'dBm ' + (wifi.linkMbps || 0) + 'Mbps ' + (wifi.band || '') + ' ' + (wifi.freqMhz || 0) + 'MHz');
-    lines.push('无线重试: ' + (phy.retriedPerSec || 0) + '/s 丢失 ' + (phy.lostPerSec || 0) + '/s 累计重试率 ' + (phy.retryRatioPct || 0) + '%');
+    lines.push('无线重试/丢失（设备上报，部分机型长时间不更新，只作参考）: ' + (phy.retriedPerSec || 0) + '/s、' + (phy.lostPerSec || 0) + '/s，连接以来重试率 ' + (phy.retryRatioPct || 0) + '%');
     lines.push('adb 隧道: RTO ' + (tcp.rto || '—') + 's cwnd ' + (tcp.cwnd || '—') + (tcp.retrans ? ' 重传 ' + tcp.retrans : ''));
     lines.push('CPU/负载: ' + (load.cpuPct || 0) + '% · ' + (load.l1 || 0) + '/' + (load.l5 || 0) + '/' + (load.l15 || 0) + ' (' + (load.nproc || 0) + '核)');
     lines.push('内存: 可用 ' + (mem.availMb || 0) + 'MB / 总 ' + (mem.totalMb || 0) + 'MB, 交换 ' + (mem.swapUsedMb || 0) + '/' + (mem.swapTotalMb || 0) + 'MB');
@@ -2068,19 +2576,30 @@ function showBub(t) {
   bubHost.innerHTML = '';
   const c = src.cloneNode(true);
   bubHost.appendChild(c);
+  // 先显示再量：#bubHost 平时是 display:none，隐藏状态下量到的高度是 0，
+  // "放不下就翻到上面"这句判断等于没做，弹框底部会超出窗口被切掉。
+  bubHost.classList.add('show');
   const r = t.getBoundingClientRect();
-  const bw = c.offsetWidth, bh = c.offsetHeight;
+  const maxH = innerHeight - 20;
+  const tall = c.offsetHeight > maxH;
+  c.classList.toggle('cap', tall);
+  const bw = c.offsetWidth, bh = Math.min(c.offsetHeight, maxH);
   let x = Math.round(r.left + r.width / 2 - bw / 2);
   let y = Math.round(r.bottom + 9);
   let up = false;
-  if (y + bh > innerHeight - 8) { y = Math.round(r.top - 9 - bh); up = true; }
+  if (y + bh > innerHeight - 8) {
+    const uy = Math.round(r.top - 9 - bh);
+    if (uy >= 8) { y = uy; up = true; } else { y = Math.max(8, Math.round(innerHeight - 8 - bh)); }
+  }
   if (x < 8) x = 8;
-  if (x + bw > innerWidth - 8) x = innerWidth - 8 - bw;
+  if (x + bw > innerWidth - 8) x = Math.max(8, Math.round(innerWidth - 8 - bw));
+  // 弹框被夹到窗口里、离图标超过 14 像素时，箭头指不到东西，收掉
+  const near = (y >= r.bottom && y - r.bottom <= 23) || (y + bh <= r.top && r.top - y - bh <= 23);
+  c.classList.toggle('noarrow', !near);
   c.classList.toggle('up', up);
-  c.style.setProperty('--ar', Math.max(8, Math.min(92, Math.round((r.left + r.width / 2 - x) / bw * 1000) / 10)) + '%');
+  c.style.setProperty('--ar', Math.max(8, Math.min(92, Math.round((r.left + r.width / 2 - x) / Math.max(1, bw) * 1000) / 10)) + '%');
   c.style.left = x + 'px';
   c.style.top = y + 'px';
-  bubHost.classList.add('show');
 }
 function hideBub() { bubHost.classList.remove('show'); bubHost.innerHTML = ''; }
 function clearOpen() { [].forEach.call(document.querySelectorAll('.tip.open'), x => x.classList.remove('open')); }

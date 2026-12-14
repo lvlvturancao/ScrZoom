@@ -91,6 +91,15 @@ public class MainForm : Form
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll")] static extern IntPtr GetWindowDpiAwarenessContext(IntPtr h);
     [DllImport("user32.dll")] static extern bool AreDpiAwarenessContextsEqual(IntPtr a, IntPtr b);
+    // 「打字发送」要把投屏窗口带到前台再发 Ctrl+V，用完把焦点还给程序自己
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out WinRect r);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     // 同网段主机查 MAC：比解析中文 arp -a 稳，也不受字段顺序影响
     [DllImport("iphlpapi.dll", ExactSpelling = true)]
     static extern int SendARP(int destIp, int srcIp, byte[] macAddr, ref uint phyAddrLen);
@@ -168,6 +177,7 @@ public class MainForm : Form
         public int retryGen;                     // 连续自动重连次数（活久了会归零）
         public Func<Task<object>> retry;         // 异常退出时用原参数再来一次
         public List<string> argv;                // 启动时用的完整参数：重连照着原样再起一次，不重算档位
+        public string respawnId = "";           // 端口漂了：重连改用这个新地址，argv 里的旧地址一起换掉
         // 掉线追踪：投屏期间在本机一侧持续记心跳，掉线时直接取最后几分钟，不用等设备回来
         public List<string> netTrace = new List<string>();
         public List<string> pingTrace = new List<string>();
@@ -176,11 +186,20 @@ public class MainForm : Form
         public CancellationTokenSource traceCts;
         // 诊断面板：配置从启动参数解析，运行数据由 scrcpy 输出和本机心跳填充
         public string cfgBitrate = "", cfgMaxFps = "", cfgMaxSize = "", cfgVideoBuffer = "0", cfgAudio = "on", cfgAudioCodec = "", cfgAudioKbps = "", cfgAudioBuffer = "";
-        public string videoCodec = "", audioCodec = "";
+        public string videoCodec = "", audioCodec = "", cfgVideoCodec = "";
         public string streamSize = "";   // 引擎实际编码/解码的画面尺寸，从 Texture 日志读
         public int fps; public DateTime fpsAt; public int skippedLast;
         public List<int> skipRing = new List<int>();
         public List<PingSample> pingSamples = new List<PingSample>();
+        public List<FpsSample> fpsRing = new List<FpsSample>();   // 每秒一帧率样本，留最后一两分钟，掉线现场要看断前是否先塌
+        // 记住窗口位置：这一路该记到哪个键下、开在哪块屏上，以及最近一次采样到的窗口矩形
+        public bool adopted;                              // 程序重启前就开着的窗口：接不上它的输出
+        public string memoKey = "";
+        public int memoMonX, memoMonY, memoMonW, memoMonH;
+        public int winLeft = int.MinValue, winTop, winW, winH;
+        // 逐秒数据落 CSV：对照实验（换编码、换缓冲）要的是同一时间轴上的成对样本，不能靠人掐时机复制面板
+        public string csvPath = "";
+        public List<string> csvBuf = new List<string>();
         public int tcpConns; public string tcpStates = ""; public List<int> tcpPorts = new List<int>();
         public string resolvedIp = "";
         public List<string> events = new List<string>();
@@ -188,6 +207,7 @@ public class MainForm : Form
     }
 
     class PingSample { public DateTime t; public int ms; public bool ok; }
+    class FpsSample { public DateTime t; public int fps; public int skipped; }
     class DevSample { public DateTime t; public double txMbps, rxMbps, retriedPerSec, lostPerSec; }
 
     // 设备侧采样结果：同一台设备的几路投屏共用一份（adb 隧道只有一条）
@@ -342,9 +362,26 @@ public class MainForm : Form
     }
 
     // 程序重启前开着的投屏窗口仍在跑，但登记表是内存里的，会丢。
-    // 启动时把它们接管过来：能看见、能关，设备身份未知就标成"已在运行"。
-    void AdoptRunningWindows()
+    // 启动时把它们接管过来：能看见、能关。
+    // 窗口标题只有型号，没有 adb 设备号，所以再对一次当前设备列表：型号唯一命中就把设备身份认回来，
+    // 认回来才能做设备侧采样和网络心跳；认不回来（同型号两台、或设备已断开）就留空，界面按"读不到"显示。
+    async Task AdoptRunningWindows()
     {
+        string models = "";
+        try { var rl = await Run(adbExe ?? "adb", new[] { "devices", "-l" }, 5000); models = rl.text ?? ""; } catch { }
+        var byModel = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var line in models.Split('\n'))
+        {
+            var parts = line.Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2 || parts[1] != "device") continue;
+            string model = "";
+            for (int i = 2; i < parts.Length; i++)
+                if (parts[i].StartsWith("model:") && parts[i].Length > 6) { model = parts[i].Substring(6); break; }
+            if (model.Length == 0) continue;
+            List<string> ids;
+            if (!byModel.TryGetValue(model, out ids)) { ids = new List<string>(); byModel[model] = ids; }
+            ids.Add(parts[0]);
+        }
         lock (SessionLock)
         {
             foreach (var pr in Process.GetProcessesByName("scrcpy"))
@@ -352,12 +389,24 @@ public class MainForm : Form
                 if (Sessions.Any(x => x.pid == pr.Id)) continue;
                 string title = "";
                 try { title = pr.MainWindowTitle; } catch { }
-                Sessions.Add(new CastSession {
-                    pid = pr.Id, deviceId = "",
-                    deviceName = string.IsNullOrEmpty(title) ? "投屏窗口" : title,
+                string shown = string.IsNullOrEmpty(title) ? "投屏窗口" : title;
+                List<string> hit;
+                string devId = byModel.TryGetValue(shown.Replace(' ', '_'), out hit) && hit.Count == 1 ? hit[0] : "";
+                DateTime born = DateTime.Now;
+                try { born = pr.StartTime; } catch { }
+                var s = new CastSession
+                {
+                    pid = pr.Id, deviceId = devId,
+                    deviceName = shown,
                     mode = "已在运行", size = "—", scaled = false,
-                    startedAt = "—"
-                });
+                    startedAt = born.ToString("HH:mm"),
+                    startedAtDt = born,
+                    adopted = true
+                };
+                Sessions.Add(s);
+                // 认回身份的这一路补上心跳追踪；引擎输出接不上，帧率和配置那几项只能空着
+                if (devId.Length > 0) StartTrace(s);
+                Log("接管重启前开着的投屏窗口 pid=" + pr.Id + " " + shown + (devId.Length > 0 ? " → " + devId : "（没认出是哪台）"));
             }
         }
     }
@@ -464,21 +513,36 @@ public class MainForm : Form
     {
         int pid;
         if (!int.TryParse(Ps(p, "pid"), out pid) || pid <= 0) return Err("没指定要关哪一路");
-        bool ok = false;
+        bool ok = await CloseByPid(pid);
+        return new Dictionary<string, object> {
+            { "ok", ok }, { "text", ok ? "已关闭这一路投屏" : "这一路可能已经关了" } };
+    }
+
+    // 按"用户主动关"的收尾走一遍：标记后不触发自动重连，关窗口，等它把设备参数还原
+    async Task<bool> CloseByPid(int pid)
+    {
         MarkIntentional(pid);   // 用户主动关的，别触发自动重连
-        try
-        {
-            var pr = Process.GetProcessById(pid);
-            ok = pr.CloseMainWindow();
-        }
-        catch { }
+        bool ok = false;
+        try { ok = Process.GetProcessById(pid).CloseMainWindow(); } catch { }
         if (!ok)
         {
             try { Process.GetProcessById(pid).Kill(); ok = true; } catch { }
         }
         await Task.Delay(700);
-        return new Dictionary<string, object> {
-            { "ok", ok }, { "text", ok ? "已关闭这一路投屏" : "这一路可能已经关了" } };
+        return ok;
+    }
+
+    // 这台设备的还原记录结清了没有：还在就说明设备参数尚未回到原值
+    bool RestorePendingFor(string id)
+    {
+        try
+        {
+            var st = ReadJson(StateFile) as Dictionary<string, object>;
+            if (st == null) return false;
+            return Tv(st, "id") == id
+                || string.Equals(Tv(st, "host"), HostOf(id), StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
     }
 
     async Task<object> CloseDevice(Dictionary<string, object> p)
@@ -607,14 +671,16 @@ public class MainForm : Form
 
         wv = new WebView2 { Dock = DockStyle.Fill };
         Controls.Add(wv);
-        AdoptRunningWindows();
         Load += async (s, e) => await Init();
     }
 
     async Task Init()
     {
         Directory.CreateDirectory(DataDir);
+        RotateLogsOnStart();
         EnsureOwnAdbServer();
+        // 构造函数里不能 await，所以认领旧窗口放在这里：adb 服务已经起来，才问得到设备列表
+        await AdoptRunningWindows();
         try
         {
             var env = await CoreWebView2Environment.CreateAsync(null, DataDir, null);
@@ -696,8 +762,8 @@ public class MainForm : Form
     }
 
     // 版本号：发布脚本会核对这里的值，改版本时两个都要动
-    public const string AppVersion = "0.5.1";
-    public const int AppVersionCode = 9;
+    public const string AppVersion = "0.5.2";
+    public const int AppVersionCode = 10;
     const string UpdateUrl = "https://shuiyue-30d.pages.dev/update.json";
 
     static string AppDir() { return Path.GetDirectoryName(Application.ExecutablePath); }
@@ -711,6 +777,194 @@ public class MainForm : Form
                 DateTime.Now.ToString("HH:mm:ss.fff") + "  " + s + Environment.NewLine, Encoding.UTF8);
         }
         catch { }
+    }
+
+    string DbgLogFile { get { return Path.Combine(DataDir, "debug.log"); } }
+
+    // ── 电量与机身温度 ────────────────────────────────────────────
+    // 无线掉线和息屏休眠强相关，掌机一玩就是两三小时，但界面上一直看不到这些。
+    // 每条 shell 查询都和视频流抢同一条 adb 通道，所以这台在投屏时降到 5 分钟才采一次。
+    class PowerInfo { public DateTime at; public int level = -1; public double tempC; }
+    readonly Dictionary<string, PowerInfo> powerCache = new Dictionary<string, PowerInfo>(StringComparer.OrdinalIgnoreCase);
+    readonly object powerLock = new object();
+
+    async Task EnsurePower(string id, bool live)
+    {
+        if (id.Length == 0 || adbExe == null) return;
+        PowerInfo p;
+        lock (powerLock) { powerCache.TryGetValue(id, out p); }
+        int ttl = live ? 300 : 60;
+        if (p != null && (DateTime.Now - p.at).TotalSeconds < ttl) return;
+        var r = await AdbT(4000, id, "shell", "dumpsys battery | grep -E 'level:|temperature:'");
+        var tx = r.text ?? "";
+        var m1 = System.Text.RegularExpressions.Regex.Match(tx, @"(?m)^\s*level:\s*(\d+)");
+        var m2 = System.Text.RegularExpressions.Regex.Match(tx, @"temperature:\s*(\d+)");
+        int lv = -1, tp = 0;
+        if (m1.Success) int.TryParse(m1.Groups[1].Value, out lv);
+        if (m2.Success) int.TryParse(m2.Groups[1].Value, out tp);
+        var np = new PowerInfo { at = DateTime.Now, level = lv, tempC = tp / 10.0 };
+        lock (powerLock) powerCache[id] = np;
+    }
+
+    void AttachPower(List<object> list)
+    {
+        var liveIds = new HashSet<string>();
+        foreach (var s0 in LiveSessions()) if (!liveIds.Contains(s0.deviceId)) liveIds.Add(s0.deviceId);
+        foreach (var o in list)
+        {
+            var dd = o as Dictionary<string, object>;
+            if (dd == null) continue;
+            string id = Tv(dd, "id");
+            PowerInfo p;
+            lock (powerLock) { powerCache.TryGetValue(id, out p); }
+            if (p == null || p.level < 0) continue;
+            dd["battery"] = p.level;
+            dd["batteryAge"] = (long)(DateTime.Now - p.at).TotalSeconds;
+            if (p.tempC > 0 && p.tempC < 90) dd["tempC"] = (int)Math.Round(p.tempC);
+        }
+    }
+
+    string CodecFile { get { return Path.Combine(DataDir, "codec-support.json"); } }
+
+    // 这台设备有没有 H.265 视频编码器：让引擎自己列，结果按设备名缓存，换设备再问一次。
+    async Task<object> CodecCheck(Dictionary<string, object> p)
+    {
+        string id = Ps(p, "id");
+        if (id.Length == 0) return Err("先选设备");
+        if (Ps(p, "codec", "h265") != "h265") return new Dictionary<string, object> { { "ok", true } };
+        if (scrcpyExe == null) return Err("没找到引擎");
+        string key = LookupName(LoadNames(), "", id);
+        if (key.Length == 0) key = id;
+        var cache = (ReadJson(CodecFile) as Dictionary<string, object>) ?? new Dictionary<string, object>();
+        object box;
+        bool? known = null;
+        if (cache.TryGetValue(key, out box))
+        {
+            var d = box as Dictionary<string, object>;
+            if (d != null) known = Convert.ToString(d["hevc"]) == "1";
+        }
+        bool has;
+        if (known.HasValue) has = known.Value;
+        else
+        {
+            var r = await Run(scrcpyExe, new[] { "-s", id, "--list-encoders" }, 12000);
+            string tx = (r.text ?? "").ToLowerInvariant();
+            // 只认视频编码器那一段的 --video-codec=h265，避免被音频编码器列表或别名行误命中
+            has = tx.Contains("--video-codec=h265");
+            cache[key] = new Dictionary<string, object> {
+                { "hevc", has ? "1" : "0" }, { "at", DateTime.Now.ToString("yyyy-MM-dd") } };
+            WriteJson(CodecFile, cache);
+            Log("编码器探测 " + key + " → h265 " + (has ? "有" : "没有"));
+        }
+        return new Dictionary<string, object> {
+            { "ok", has }, { "text", has ? "" : "这台设备没有 H.265 编码器，只能用 H.264" } };
+    }
+
+    // 现场文件一份 2–3 MB、debug.log 一直追加，不清的话一周就能堆上百 MB。
+    // 启动时裁一刀：现场只留最近 20 份且不超过 14 天，debug.log 超 5 MB 转存一份旧的。
+    void RotateLogsOnStart()
+    {
+        try
+        {
+            var kept = TrimScenes(20, 14);
+            var dl = new FileInfo(DbgLogFile);
+            if (dl.Exists && dl.Length > 5L * 1024 * 1024)
+            {
+                string prev = DbgLogFile + ".1";
+                try { if (File.Exists(prev)) File.Delete(prev); File.Move(DbgLogFile, prev); } catch { }
+                Log("运行日志超过 5MB，已转存为 debug.log.1（现场保留 " + kept + " 份）");
+            }
+        }
+        catch (Exception ex) { Log("启动清理日志失败: " + ex.Message); }
+    }
+
+    // 按份数和天数各裁一刀，返回剩下的份数；调用方（启动或界面按钮）决定阈值
+    int TrimScenes(int keepCount, int keepDays)
+    {
+        try
+        {
+            string dir = Path.Combine(DataDir, "logs");
+            if (!Directory.Exists(dir)) return 0;
+            var files = new List<FileInfo>();
+            foreach (var f in Directory.GetFiles(dir))
+            {
+                var fi = new FileInfo(f);
+                if (fi.Name.StartsWith("drop-") || fi.Name.StartsWith("crash-") || fi.Name.StartsWith("stats-")) files.Add(fi);
+            }
+            files.Sort((x, y) => y.LastWriteTimeUtc.CompareTo(x.LastWriteTimeUtc));
+            int kept = 0;
+            for (int i = 0; i < files.Count; i++)
+            {
+                bool fresh = i < keepCount && (DateTime.Now - files[i].LastWriteTime).TotalDays < keepDays;
+                if (fresh) { kept++; continue; }
+                try { files[i].Delete(); } catch { kept++; }   // 被占用就留下，别把清理当成报错
+            }
+            return kept;
+        }
+        catch { return 0; }
+    }
+
+    // 关于页要知道自己占了多少地方，也给一条"就地清理"的路，不然只能让人自己去翻目录
+    Dictionary<string, object> DataUsage()
+    {
+        long scenes = 0, dbg = 0, web = 0, total = 0;
+        int sceneCount = 0;
+        try
+        {
+            string dir = Path.Combine(DataDir, "logs");
+            if (Directory.Exists(dir))
+                foreach (var f in Directory.GetFiles(dir))
+                {
+                    var fi = new FileInfo(f);
+                    if (fi.Name.StartsWith("drop-") || fi.Name.StartsWith("crash-") || fi.Name.StartsWith("stats-")) { sceneCount++; scenes += fi.Length; }
+                }
+            var d = new FileInfo(DbgLogFile);
+            if (d.Exists) dbg = d.Length;
+            var wd = new DirectoryInfo(Path.Combine(DataDir, "EBWebView"));
+            if (wd.Exists) foreach (var f in wd.GetFiles("*", SearchOption.AllDirectories)) web += f.Length;
+            foreach (var f in Directory.GetFiles(DataDir)) total += new FileInfo(f).Length;
+            foreach (var sd in Directory.GetDirectories(DataDir))
+                foreach (var fp in Directory.GetFiles(sd, "*", SearchOption.AllDirectories)) total += new FileInfo(fp).Length;
+        }
+        catch { }
+        return new Dictionary<string, object> {
+            { "sceneCount", sceneCount }, { "sceneMb", R1(scenes / 1048576.0) },
+            { "debugMb", R1(dbg / 1048576.0) }, { "webMb", R1(web / 1048576.0) },
+            { "totalMb", R1(total / 1048576.0) }, { "dir", DataDir } };
+    }
+
+    Dictionary<string, object> DataClear()
+    {
+        var before = DataUsage();
+        int kept = TrimScenes(0, 0);        // 现场全清（界面按钮就是"我看完不要了"的意思）
+        try
+        {
+            var d = new FileInfo(DbgLogFile);
+            if (d.Exists) d.Delete();
+            if (File.Exists(DbgLogFile + ".1")) File.Delete(DbgLogFile + ".1");
+        }
+        catch { }
+        Log("用户清理现场与运行日志，清理前 现场 " + before["sceneCount"] + " 份 / " + before["totalMb"] + " MB");
+        var after = DataUsage();
+        after["text"] = "已清掉投屏现场和运行日志（清出 " + MbDelta(before, after) + " MB）";
+        return after;
+    }
+
+    static string MbDelta(Dictionary<string, object> a, Dictionary<string, object> b)
+    {
+        double d = Convert.ToDouble(a["totalMb"]) - Convert.ToDouble(b["totalMb"]);
+        return d < 0.1 ? "0.1" : d.ToString("0.0");
+    }
+
+    Dictionary<string, object> OpenDataDir()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(DataDir, "logs"));
+            Process.Start("explorer.exe", DataDir);
+            return new Dictionary<string, object> { { "ok", true } };
+        }
+        catch (Exception ex) { return Err(ex.Message); }
     }
 
     // 引擎只认 exe 同目录的 engine 文件夹，整个目录搬到哪都能用
@@ -947,6 +1201,19 @@ public class MainForm : Form
             case "state": return ReadJson(StateFile);
             case "recent-apps": return ReadJson(RecentFile) ?? new List<object>();
             case "windows": return await ListWindows();
+            case "dock-show": OpenDock((int)Lng2(Ps(p, "pid"))); return new Dictionary<string, object> { { "ok", true } };
+            case "dock-hide": CloseAllDocks(); return new Dictionary<string, object> { { "ok", true } };
+            case "pick-files": return PickFiles();
+            case "push-files": return await PushFiles(p);
+            case "remote-list": return await ListRemote(p);
+            case "pull-files": return await PullFiles(p);
+            case "transfers": return Transfers();
+            case "open-receive-dir": return OpenReceiveDir();
+            case "pick-receive-dir": return PickReceiveDir();
+            case "reset-receive-dir": return ResetReceiveDir();
+            case "receive-dir": return ReceiveDirInfo();
+            case "download-update": return await DownloadUpdate(p);
+            case "apply-update": return await ApplyUpdate(p);
             case "close-windows": return await CloseWindows();
             case "launch-mirror": return LaunchMirror(p);
             case "launch-window": return await LaunchWindow(p);
@@ -961,6 +1228,10 @@ public class MainForm : Form
             case "app-icon": return await AppIcon(p);
             case "about": return About();
             case "check-update": return await CheckUpdate();
+            case "codec-check": return await CodecCheck(p);
+            case "data-usage": return DataUsage();
+            case "data-clear": return DataClear();
+            case "data-open": return OpenDataDir();
             case "save-reward-qr": return SaveRewardQr();
             case "open-url": return OpenUrl(p);
             case "restore": return await Restore(p);
@@ -1381,7 +1652,13 @@ public class MainForm : Form
     object RespawnExact(CastSession old, int gen)
     {
         if (old.argv == null || old.argv.Count == 0) return Err("没有可用的启动参数，请手动重新投屏");
-        var res = Spawn(new List<string>(old.argv), old.deviceId, old.mode, old.size, old.scaled, old.appPkg, gen);
+        // 端口漂了就用新地址重连：参数里那串 -s <旧地址> 必须一起换掉，否则起的还是一个连不上的目标
+        string useId = string.IsNullOrEmpty(old.respawnId) ? old.deviceId : old.respawnId;
+        var argv = new List<string>(old.argv);
+        if (useId != old.deviceId)
+            for (int k = 0; k < argv.Count; k++)
+                if (string.Equals(argv[k], old.deviceId, StringComparison.OrdinalIgnoreCase)) argv[k] = useId;
+        var res = Spawn(argv, useId, old.mode, old.size, old.scaled, old.appPkg, gen);
         var d = res as Dictionary<string, object>;
         if (d != null && !d.ContainsKey("error"))
         {
@@ -1389,8 +1666,9 @@ public class MainForm : Form
             if (ns != null)
             {
                 ns.deviceName = old.deviceName;
-                AddEvent(ns, "自动重连（第 " + gen + " 次）");
-                Log("自动重连：沿用原参数重启 " + old.deviceId + "（第 " + gen + " 次）");
+                AddEvent(ns, "自动重连（第 " + gen + " 次）" + (useId == old.deviceId ? "" : "，地址换成 " + useId));
+                Log("自动重连：沿用原参数重启 " + useId + "（第 " + gen + " 次）"
+                    + (useId == old.deviceId ? "" : "，原地址 " + old.deviceId));
                 ArmRespawn(ns);
             }
         }
@@ -1400,14 +1678,24 @@ public class MainForm : Form
     // 无线投屏最容易死在一个地方：设备自己息屏休眠，Wi-Fi 跟着掉，连接就断。
     // 默认在投屏期间让设备保持活跃（引擎的 --keep-active，靠模拟轻量活动保屏幕常亮）；
     // 想省电可以在「更多参数」里关掉。默认值走 "1"，没传也当开。
+    const int ScreenOffHoldSeconds = 3600;   // 息屏投屏期间把息屏超时拉到 1 小时，避免系统自己休眠锁屏
+
     static void AddAwakeOpts(List<string> a, Dictionary<string, object> p)
     {
-        // 投屏时关闭手机屏幕：画面继续，设备保持运行；不能再加 --keep-active，否则会把屏幕又点亮
+        // 投屏时关闭手机屏幕：画面继续，设备保持运行。
+        // 这里不能再加 --keep-active（它会模拟用户活动把屏幕点亮），也不加 --stay-awake
+        // —— 引擎里 --stay-awake 的原义是"插电时保持屏幕常亮"，方向和息屏相反，纯占位。
         if (Ps(p, "screenOff", "0") == "1")
         {
             a.Add("--turn-screen-off");
-            a.Add("--stay-awake");
             a.Add("--power-off-on-close");   // 结束时保持黑屏，按电源键唤醒后回到手机正常锁屏
+            // 只关屏的话，系统自己的空闲计时器到点会进休眠，keyguard 起来 → 唤醒要 PIN。
+            // 投屏期间把息屏超时拉长，系统就不自己休眠，屏幕保持黑的同时不锁；退出由引擎恢复原值。
+            // 实测（一加13，未充电、stay_on_while_plugged_in=0）：84 秒后仍 Awake、keyguard 未显示，
+            // 用户确认"黑的、不锁"，且 screen_off_timeout 退出后回到 60000。
+            // 注意 realme（插着电且开了充电保持唤醒）不吃这个写入，值仍是 60000 —— 那种环境下测不出差异，
+            // 所以这类结论只能在不插电的设备上看。个别 ROM 不认时行为退回"关屏后仍会按手机策略锁定"。
+            a.Add("--screen-off-timeout=" + ScreenOffHoldSeconds);
             return;
         }
         if (Ps(p, "keepActive", "1") != "0") a.Add("--keep-active");
@@ -1421,10 +1709,23 @@ public class MainForm : Form
     }
 
     // 网络抖动大、偶发卡顿时加一点视频缓冲，代价是延迟；默认 0
+    // H.265 同画质下数据更少，链路在丢包时要重传的字节也更少；代价是延迟略增、部分设备没有该编码器。
+    // 是否支持由 CodecCheck 问引擎列编码器，不靠猜 ROM 型号。
+    static void AddCodecOpts(List<string> a, Dictionary<string, object> p)
+    {
+        if (Ps(p, "vcodec", "h264") == "h265") a.Add("--video-codec=h265");
+    }
+
     static void AddBufferOpts(List<string> a, Dictionary<string, object> p)
     {
         int ms = 0;
         if (int.TryParse(Ps(p, "buffer", "0"), out ms) && ms > 0) a.Add("--video-buffer=" + ms);
+        // 音频欠载直接表现为"间隔爆音"：音频块晚到，播放器没东西可播就跳一下。
+        // 引擎默认 50ms；链路在丢包时 100~200ms 能压住爆音，代价是声音比画面晚一点。
+        // 值等于 50 时不下发，保持和引擎默认一致，也少一个参数。
+        int ab;
+        if (int.TryParse(Ps(p, "audioBuffer", "50"), out ab) && ab >= 0 && ab != 50)
+            a.Add("--audio-buffer=" + ab);
     }
 
     // 键盘通道：sys=系统注入（默认，不会顶掉手机软键盘，电脑能直接打中文）
@@ -1438,6 +1739,10 @@ public class MainForm : Form
         a.Add(k == "hw" ? "--keyboard=uhid" : (k == "off" ? "--keyboard=disabled" : "--keyboard=sdk"));
         if (virtualDisplay && k != "off") a.Add("--display-ime-policy=local");
         if (Ps(p, "legacyPaste", "0") == "1") a.Add("--legacy-paste");
+        // 重复按键转发：默认保持引擎行为（转发），勾选后才关掉。
+        // 之前默认关过一版，但"关掉能减少设备负载"没有拿到对照证据，而它确实改变手感
+        // （按住退格不再连续删除），所以退回默认不干预，想试的人在「更多参数」里自己勾。
+        if (Ps(p, "noKeyRepeat", "0") == "1") a.Add("--no-key-repeat");
     }
 
     // 探测这台设备有没有物理键盘通道：/dev/uhid 读不到，选「物理键盘」这一路多半没反应。
@@ -1482,6 +1787,14 @@ public class MainForm : Form
     // 坐标用 EnumMonitors 的物理像素 —— scrcpy 自身是 PerMonitorV2，只认物理坐标。
     static void AddMonitorPos(List<string> a, Dictionary<string, object> p)
     {
+        // 「记住窗口位置」打开且这一路有记录时，用它给的目标坐标（已按当前显示器换算过）
+        int memoX, memoY;
+        if (int.TryParse(Ps(p, "memoX"), out memoX) && int.TryParse(Ps(p, "memoY"), out memoY))
+        {
+            a.Add("--window-x=" + memoX);
+            a.Add("--window-y=" + memoY);
+            return;
+        }
         int mi;
         if (!int.TryParse(Ps(p, "monIndex", "-1"), out mi) || mi < 0) return;
         var target = EnumMonitors().FirstOrDefault(m => m.index == mi);
@@ -1496,6 +1809,97 @@ public class MainForm : Form
     static int Clamp16(int v)
     {
         return v < -32767 ? -32767 : (v > 32767 ? 32767 : v);
+    }
+
+    string WindowMemoFile { get { return Path.Combine(DataDir, "window-positions.json"); } }
+    string pendingMemoKey = "";
+    MonitorInfo pendingMemoMon;
+
+    // 「记住窗口位置」存的是"这台设备的这一档，开在哪块屏的哪个相对位置"。
+    // 只记位置不记尺寸：高清渲染几档的窗口大小是档位算出来的，记下尺寸下次就把档位顶掉了。
+    // 按"设备 + 档位"记，是因为同一台设备不同档、不同设备之间，窗口大小和用途都不一样，
+    // 共用一个位置只会互相叠死。
+    string MemoKeyFor(string id, string modeLabel)
+    {
+        string nm = LookupName(LoadNames(), "", id);
+        if (nm.Length == 0) nm = HostOf(id);
+        // 应用虚拟屏按每个应用分开记：不然三个应用的窗口会全叠在同一个位置
+        string lab = modeLabel ?? "";
+        string m = lab.StartsWith("镜像") ? "镜像"
+                 : (lab.StartsWith("放大") ? "放大"
+                 : (lab.StartsWith("应用|") ? lab : lab));
+        return nm + "|" + m;
+    }
+
+    static MonitorInfo PickMonitor(Dictionary<string, object> p)
+    {
+        var mons = EnumMonitors();
+        if (mons.Count == 0) return null;
+        int mi;
+        if (int.TryParse(Ps(p, "monIndex", "-1"), out mi) && mi >= 0)
+        {
+            var t = mons.FirstOrDefault(x => x.index == mi);
+            if (t != null) return t;
+        }
+        return mons.FirstOrDefault(x => x.primary) ?? mons[0];
+    }
+
+    Dictionary<string, object> ReadMemos()
+    {
+        var j = ReadJson(WindowMemoFile) as Dictionary<string, object>;
+        return j ?? new Dictionary<string, object>();
+    }
+
+    // 存的时候连带记下当时那块屏的原点，读的时候按"相对那块屏的偏移"换算到新屏上：
+    // 显示器换接线、改分辨率、副屏挪左右位置，偏移仍然成立；记录在新屏上放不下就退回默认位置。
+    void UseWindowMemo(Dictionary<string, object> p, string modeLabel)
+    {
+        pendingMemoKey = "";
+        pendingMemoMon = null;
+        p.Remove("memoX"); p.Remove("memoY");
+        if (Ps(p, "winMemo", "1") == "0") return;
+        var m = PickMonitor(p);
+        if (m == null) return;
+        string key = MemoKeyFor(Ps(p, "id"), modeLabel);
+        pendingMemoKey = key;
+        pendingMemoMon = m;
+        var all = ReadMemos();
+        object box;
+        if (!all.TryGetValue(key, out box)) return;
+        var d = box as Dictionary<string, object>;
+        if (d == null) return;
+        int sx = Iv(d, "x", int.MinValue), sy = Iv(d, "y", int.MinValue);
+        int monX = Iv(d, "monX", 0), monY = Iv(d, "monY", 0), monW = Iv(d, "monW", 0);
+        int monH = Iv(d, "monH", 0);
+        if (sx == int.MinValue || sy == int.MinValue || monW <= 0 || monH <= 0) return;
+        int offX = sx - monX, offY = sy - monY;
+        // 留 200 像素余地：窗口标题栏和边框都在外框上，别让它们落在屏外点不到
+        if (offX < 0 || offY < 0 || offX + 200 > m.w || offY + 200 > m.h) return;
+        p["memoX"] = Clamp16(m.x + offX).ToString();
+        p["memoY"] = Clamp16(m.y + offY).ToString();
+    }
+
+    static int Iv(Dictionary<string, object> d, string k, int def)
+    {
+        int v;
+        if (d != null && d.ContainsKey(k) && int.TryParse(Convert.ToString(d[k]), out v)) return v;
+        return def;
+    }
+
+    void SaveWindowMemo(string key, int x, int y, int monX, int monY, int monW, int monH)
+    {
+        try
+        {
+            var all = ReadMemos();
+            all[key] = new Dictionary<string, object> {
+                { "x", x.ToString() }, { "y", y.ToString() },
+                { "monX", monX.ToString() }, { "monY", monY.ToString() },
+                { "monW", monW.ToString() }, { "monH", monH.ToString() },
+                { "at", DateTime.Now.ToString("s") } };
+            WriteJson(WindowMemoFile, all);
+            Log("记住窗口位置 " + key + " → " + x + "," + y + "（屏 " + monW + "×" + monH + "）");
+        }
+        catch (Exception ex) { Log("记窗口位置失败: " + ex.Message); }
     }
 
     static string EscapeArg(string s)
@@ -1614,8 +2018,11 @@ public class MainForm : Form
             var tRel = Adb(id, "shell", "getprop", "ro.build.version.release");
             var tWm = ReadWm(id);
             var tRot = Adb(id, "shell", "dumpsys display | grep mCurrentOrientation");
-            await Task.WhenAll(tModel, tRel, tWm, tRot);
-            var m = await tModel; var v = await tRel; var wm = await tWm; var rot = await tRot;
+            // 序列号是设备身份的唯一稳定根：MAC 在安卓上是按网络轮换的随机地址，型号会重名，
+            // IP 和端口都会漂；mDNS 实例名里带的也是它
+            var tSer = Adb(id, "shell", "getprop", "ro.serialno");
+            await Task.WhenAll(tModel, tRel, tWm, tRot, tSer);
+            var m = await tModel; var v = await tRel; var wm = await tWm; var rot = await tRot; var ser = await tSer;
             var shown = Clean(m.text).Length > 0 ? Clean(m.text) : name;
             if (!string.IsNullOrEmpty(shown)) RememberName(id, shown);   // 认一次脸，之后扫描时能报出名字
             var d = new Dictionary<string, object> {
@@ -1623,7 +2030,8 @@ public class MainForm : Form
                 { "name", shown },
                 { "android", Clean(v.text) },
                 { "via", IsWirelessId(id) ? "wireless" : "usb" },
-                { "rot", RotVal(rot.text) }
+                { "rot", RotVal(rot.text) },
+                { "serial", Clean(ser.text) }
             };
             foreach (var kv in wm) d[kv.Key] = kv.Value;
             RememberBaseline(id, wm);   // 顺手记下设备当前的生效分辨率/密度，还原时写回这个值
@@ -1640,6 +2048,19 @@ public class MainForm : Form
             ver = RegexVal(rv.text, "scrcpy\\s+([0-9.]+)") ?? "";
         }
         Log("scan done: devices=" + list.Count + " ver=" + ver + " engine=" + (engineDir ?? "NULL"));
+        // 电量温度：先按 TTL 决定要不要发查询，再把缓存挂到列表上（不阻塞其它信息）
+        {
+            var liveSet = new HashSet<string>();
+            foreach (var s0 in LiveSessions()) liveSet.Add(s0.deviceId);
+            foreach (var o in list)
+            {
+                var dd = o as Dictionary<string, object>;
+                if (dd == null) continue;
+                string id = Tv(dd, "id");
+                await EnsurePower(id, liveSet.Contains(id));
+            }
+            AttachPower(list);
+        }
         // 有没还原成功的记录：设备一回来就补还原，顺便把这件事告诉界面
         string pendingHost = "";
         if (File.Exists(PendingFile))
@@ -1705,12 +2126,18 @@ public class MainForm : Form
             int maxSide = Math.Max(mw0, mh0);
             if (maxSide > 0) a.Add("--max-size=" + maxSide);
         }
-        if (Ps(p, "fullscreen") == "1") { a.Add("--fullscreen"); AddMonitorPos(a, p); }
-        else AddWindowOpts(a, p);
+        if (Ps(p, "fullscreen") == "1")
+        {
+            a.Add("--fullscreen");
+            pendingMemoKey = ""; pendingMemoMon = null;   // 全屏铺满，没有位置可记
+            AddMonitorPos(a, p);
+        }
+        else { UseWindowMemo(p, "镜像"); AddWindowOpts(a, p); }
         AddKeyboardOpts(a, p, false);
         AddAwakeOpts(a, p);
         AddStatsOpts(a);
         AddBufferOpts(a, p);
+        AddCodecOpts(a, p);
         int gen0 = 0; int.TryParse(Ps(p, "retryGen", "0"), out gen0);
         var res = Spawn(a, Ps(p, "id"),
             Ps(p, "fullscreen") == "1" ? "镜像 · 全屏" : "镜像",
@@ -1728,11 +2155,13 @@ public class MainForm : Form
         var a = new List<string> { "-s", id, "--new-display=" + Ps(p, "size", "1280x720/240"),
             "--video-bit-rate=" + Ps(p, "bitrate", "12M") };
         // 视频流保持虚拟屏原分辨率，电脑放不下时只缩窗口，不降清晰度
+        UseWindowMemo(p, "应用|" + Ps(p, "app"));
         AddWindowOpts(a, p);
         AddKeyboardOpts(a, p, true);
         AddAwakeOpts(a, p);
         AddStatsOpts(a);
         AddBufferOpts(a, p);
+        AddCodecOpts(a, p);
         string app = Ps(p, "app");
         string appPkg = "";
         if (app.Length > 0)
@@ -1769,6 +2198,23 @@ public class MainForm : Form
     async Task<object> LaunchScaled(Dictionary<string, object> p)
     {
         string id = Ps(p, "id");
+        // 同一台设备再开一路放大档要改设备分辨率，正在跑的那一路会被这个变更打断，
+        // 而且中途读到的"当前尺寸"是上一路放大后的值，会把还原基准弄脏。
+        // 所以先把这台已有的那几路按正常收尾关掉，并等设备参数回到原值再往下走。
+        // 自动重连回放（retryGen>0）不在这条路上：那时旧窗口自己已经没了。
+        string bumped = "";
+        if (Ps(p, "retryGen", "0") == "0")
+        {
+            var same = LiveSessions().Where(x => string.Equals(x.deviceId, id, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (same.Count > 0)
+            {
+                foreach (var s in same) await CloseByPid(s.pid);
+                for (int i = 0; i < 20 && RestorePendingFor(id); i++) await Task.Delay(250);
+                bumped = same.Count == 1
+                    ? "已关掉这台原来的那一路（改分辨率会打断它在跑的画面）"
+                    : "已关掉这台原来的 " + same.Count + " 路（改分辨率会打断它们在跑的画面）";
+            }
+        }
         var info = await ReadWm(id);
         string phys = (string)info["physicalSize"];
         var wh = phys.Split('x');
@@ -1862,11 +2308,15 @@ public class MainForm : Form
         var a = new List<string> { "-s", id, "--video-bit-rate=" + Ps(p, "bitrate", "12M"),
             "--max-fps=" + Ps(p, "fps", "60"), "--fullscreen" };
         // 全屏档由 scrcpy 铺满「窗口所在那块屏」，所以先把窗口原点摆到用户选的目标显示器
+        // 这一档整屏铺满，记住位置没有意义（记下的是那块屏的原点），清空避免串到别的档
+        pendingMemoKey = ""; pendingMemoMon = null;
+        p.Remove("memoX"); p.Remove("memoY");
         AddWindowOpts(a, p);
         AddKeyboardOpts(a, p, false);
         AddAwakeOpts(a, p);
         AddStatsOpts(a);
         AddBufferOpts(a, p);
+        AddCodecOpts(a, p);
         int genS = 0; int.TryParse(Ps(p, "retryGen", "0"), out genS);
         var res = Spawn(a, id, "放大", w + "×" + h, true, "", genS);
         var dict = res as Dictionary<string, object>;
@@ -1875,6 +2325,7 @@ public class MainForm : Form
             if (got.Length == 2)
                 dict["applied"] = new Dictionary<string, object> {
                     { "w", int.Parse(got[0]) }, { "h", int.Parse(got[1]) }, { "dpi", now["currentDpi"] } };
+            if (bumped.Length > 0) notice = notice.Length > 0 ? bumped + "；" + notice : bumped;
             if (notice.Length > 0) dict["notice"] = notice;
             // 放大这一路重连必须原样重启，不能重跑「改分辨率 + 启动」这套流程
             if (!dict.ContainsKey("error")) ArmRespawn(lastSpawned);
@@ -1911,6 +2362,25 @@ public class MainForm : Form
                 retryGen = retryGen,
                 argv = new List<string>(a)
             };
+            // 窗口位置要记到哪儿、开在哪块屏上：由 UseWindowMemo 在启动前算好，这里落到会话上
+            sess.memoKey = string.IsNullOrEmpty(pendingMemoKey) || mode.StartsWith("镜像 · 全屏") ? "" : pendingMemoKey;
+            if (pendingMemoMon != null && sess.memoKey.Length > 0)
+            {
+                sess.memoMonX = pendingMemoMon.x; sess.memoMonY = pendingMemoMon.y;
+                sess.memoMonW = pendingMemoMon.w; sess.memoMonH = pendingMemoMon.h;
+            }
+            pendingMemoKey = ""; pendingMemoMon = null;
+            try
+            {
+                string ldir = Path.Combine(DataDir, "logs");
+                Directory.CreateDirectory(ldir);
+                sess.csvPath = Path.Combine(ldir, "stats-" + id.Replace(':', '_').Replace('.', '_')
+                    + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".csv");
+                File.AppendAllText(sess.csvPath,
+                    "时间,帧率,跳帧每秒,Ping当前ms,Ping平均ms,抖动ms,丢包%,本机CPU%,吞吐Mbps,重试每秒,丢失每秒,设备CPU%,负载1min"
+                    + Environment.NewLine, new System.Text.UTF8Encoding(false));
+            }
+            catch (Exception cex) { Log("开逐秒数据文件失败: " + cex.Message); sess.csvPath = ""; }
             // 诊断面板的静态配置：从这次实际启动参数解析，重连回放 argv 时自然保留
             sess.cfgBitrate = ArgVal(a, "--video-bit-rate");
             sess.cfgMaxFps = ArgVal(a, "--max-fps");
@@ -1918,6 +2388,7 @@ public class MainForm : Form
             sess.cfgVideoBuffer = ArgVal(a, "--video-buffer");
             if (sess.cfgVideoBuffer.Length == 0) sess.cfgVideoBuffer = "0";
             sess.cfgAudio = a.Contains("--no-audio") ? "off" : "on";
+            sess.cfgVideoCodec = ArgVal(a, "--video-codec");
             sess.cfgAudioCodec = ArgVal(a, "--audio-codec");
             sess.cfgAudioKbps = ArgVal(a, "--audio-bit-rate");
             sess.cfgAudioBuffer = ArgVal(a, "--audio-buffer");
@@ -1940,7 +2411,7 @@ public class MainForm : Form
             int n = 0;
             // 开头 40 行走日志；同时留一份环形缓冲，退出时把最后几行打出来——
             // 断连原因通常只在最后几行，不留在缓冲里就查不到
-            var tail = new Queue<string>(40);
+            var tail = new Queue<string>(240);
             var gate = new object();
             Action<string> take = line =>
             {
@@ -1951,7 +2422,8 @@ public class MainForm : Form
                 lock (gate)
                 {
                     tail.Enqueue(line);
-                    while (tail.Count > 40) tail.Dequeue();
+                    // 现场要能看出崩溃前发生了什么，留够 240 行（FPS 行已被上面剔除，不会挤掉有用信息）
+                    while (tail.Count > 240) tail.Dequeue();
                     if (n < 40) { n++; Log("[scrcpy] " + line); }
                 }
             };
@@ -1974,6 +2446,36 @@ public class MainForm : Form
                 for (int i = from; i < last.Length; i++) Log("  | " + last[i]);
                 bool abnormal = code != 0 && !sess.intentional;
                 AddEvent(sess, "退出 code=" + code + (abnormal ? "（异常）" : ""));
+                // 窗口关了就再也问不到位置了，所以在这里把最后一次采样写回记录（异常断开也记：
+                // 重连回来的那一路还要开在同一处）
+                if (sess.csvPath.Length > 0)
+                {
+                    lock (sess.csvBuf)
+                    {
+                        if (sess.csvBuf.Count > 0)
+                        {
+                            try
+                            {
+                                File.AppendAllText(sess.csvPath, string.Join(Environment.NewLine, sess.csvBuf.ToArray())
+                                    + Environment.NewLine, new System.Text.UTF8Encoding(false));
+                                sess.csvBuf.Clear();
+                            }
+                            catch { }
+                        }
+                    }
+                }
+                if (sess.memoKey.Length > 0)
+                {
+                    lock (sess.traceLock)
+                    {
+                        if (sess.winLeft != int.MinValue && sess.memoMonW > 0)
+                            SaveWindowMemo(sess.memoKey, sess.winLeft, sess.winTop,
+                                sess.memoMonX, sess.memoMonY, sess.memoMonW, sess.memoMonH);
+                    }
+                }
+                // 崩溃码（不是 0/1/2 这类正常或设备断开的退出）单独立刻落一份现场。
+                // 掉线那份要等设备回来才写得成，而崩溃后程序会马上重连，现场就混进下一路里了。
+                if (code != 0 && (code < 0 || code > 2)) WriteCrashScene(sess, code, last, hostSnap, traceText);
                 lock (SessionLock) Sessions.Remove(sess);
                 lock (statCtlLock) statWatch.Remove(sess.pid);
                 // 留一份结束快照，让已经打开的诊断面板能看到退出码、末尾日志和事件
@@ -2178,25 +2680,58 @@ public class MainForm : Form
                         }
                     }
                 }
-                // 电脑端投屏进程 CPU：1 秒一次，判断读取/渲染有没有被本机拖慢
-                if (n % 2 == 0 && proc != null)
+                // 电脑端投屏进程 CPU：1 秒一次，按单核算（100% = 吃满一核），判断读取/渲染有没有被本机拖慢
+                if (n % 2 == 0)
+                {
+                    // 帧率与跳帧同一节拍存进环：掉线前帧率先塌是设备侧抓屏/编码被拖住，
+                    // 一直正常到断线才是卡在写网络这条路上——现场靠这个分诊
+                    lock (sess.traceLock)
+                    {
+                        sess.fpsRing.Add(new FpsSample { t = DateTime.Now, fps = sess.fps, skipped = sess.skippedLast });
+                        while (sess.fpsRing.Count > 150) sess.fpsRing.RemoveAt(0);
+                    }
+                    WriteSecondRow(sess);
+                    if (proc != null)
+                    {
+                        try
+                        {
+                            DateTime now = DateTime.Now;
+                            TimeSpan cpu = proc.TotalProcessorTime;
+                            if (lastCpuAt != DateTime.MinValue)
+                            {
+                                double secs = (now - lastCpuAt).TotalSeconds;
+                                if (secs > 0.2)
+                                {
+                                    // 不再除以整机核数：16 核机器上那样摊出来永远是 0.0，看不出问题
+                                    double pct = (cpu - lastCpu).TotalSeconds / secs * 100.0;
+                                    lock (sess.traceLock) { sess.cpuPct = pct; sess.cpuAt = now; }
+                                }
+                            }
+                            lastCpu = cpu; lastCpuAt = now;
+                        }
+                        catch { }
+                    }
+                }
+                // 窗口矩形：每 2 秒采一次，等这一路结束时把它记下来。
+                // 不在 scrcpy 退出后再读——那时窗口已经没了，读不到用户拖到哪儿的位置。
+                if (n % 4 == 0 && sess.memoKey.Length > 0)
                 {
                     try
                     {
-                        DateTime now = DateTime.Now;
-                        TimeSpan cpu = proc.TotalProcessorTime;
-                        if (lastCpuAt != DateTime.MinValue)
+                        var wp = Process.GetProcessById(sess.pid);   // 接管窗口没有退出回调：进程没了就在这里收摊
+                        var hh = wp.MainWindowHandle;
+                        WinRect wr;
+                        if (hh != IntPtr.Zero && GetWindowRect(hh, out wr))
                         {
-                            double secs = (now - lastCpuAt).TotalSeconds;
-                            if (secs > 0.2)
+                            int w = wr.right - wr.left, h = wr.bottom - wr.top;
+                            if (w > 60 && h > 60)      // 最小化时宽高会变小甚至为负，那种不作数
                             {
-                                double pct = (cpu - lastCpu).TotalSeconds / secs / Environment.ProcessorCount * 100.0;
-                                lock (sess.traceLock) { sess.cpuPct = pct; sess.cpuAt = now; }
+                                lock (sess.traceLock)
+                                { sess.winLeft = wr.left; sess.winTop = wr.top; sess.winW = w; sess.winH = h; }
                             }
                         }
-                        lastCpu = cpu; lastCpuAt = now;
                     }
-                    catch { }
+                    catch { try { cts.Cancel(); } catch { } }   // 读不到进程就是这一路已经结束
                 }
                 n++;
                 try { await Task.Delay(500, ct); } catch { break; }
@@ -2225,6 +2760,8 @@ public class MainForm : Form
             foreach (var l in sess.pingTrace) sb.AppendLine("  " + l);
             sb.AppendLine("[最近 60 秒摘要]");
             sb.AppendLine("  " + HostSummary(sess));
+            sb.AppendLine("[最后一分钟的帧率与跳帧（断线前先塌＝设备侧抓屏/编码被拖住；一路正常到断＝卡在写网络）]");
+            sb.Append(FpsSeriesText(sess));
             sb.AppendLine("[最近事件]");
             foreach (var e in sess.events) sb.AppendLine("  " + e);
         }
@@ -2232,6 +2769,99 @@ public class MainForm : Form
     }
 
     // 诊断面板和掉线日志共用的一段短摘要
+    // 掉线前最后一分钟的帧率与跳帧，写成相对时刻。断线前帧率先塌 = 设备侧抓屏/编码被拖住；
+    // 一路正常到断 = 卡在写网络这条路上。两种的处理方向不同，现场里要一眼分得开。
+    // 逐秒一行：本机侧的数（帧率、跳帧、Ping、投屏进程 CPU）总是有；
+    // 设备侧的数（吞吐、重试、丢失、负载）只有面板开着时才采得到，采不到就留空列，不假装是 0。
+    void WriteSecondRow(CastSession s)
+    {
+        // 这是取证用的附加功能：任何意外都不能影响心跳追踪本身（掉线现场靠它）
+        try { WriteSecondRowInner(s); } catch { }
+    }
+
+    void WriteSecondRowInner(CastSession s)
+    {
+        if (s.csvPath.Length == 0) return;
+        int fps = 0, skipped = 0; double cpu = 0;
+        double avg = 0, jitter = 0, loss = 0; int cur = -1, bad = 0, prev = -1, jn = 0, jsum = 0, sum = 0, n = 0;
+        DateTime since = DateTime.Now.AddSeconds(-60);
+        lock (s.traceLock)
+        {
+            fps = s.fps; skipped = s.skippedLast; cpu = s.cpuPct;
+            foreach (var ps in s.pingSamples)
+            {
+                if (ps.t < since) continue;
+                n++;
+                if (!ps.ok) { bad++; prev = -1; continue; }
+                cur = ps.ms; sum += ps.ms;
+                if (prev >= 0) { jsum += Math.Abs(ps.ms - prev); jn++; }
+                prev = ps.ms;
+            }
+        }
+        int okN = n - bad;
+        if (okN > 0) avg = sum / (double)okN;
+        if (jn > 0) jitter = jsum / (double)jn;
+        if (n > 0) loss = bad * 100.0 / n;
+
+        double tx = 0, retr = 0, lost = 0, dcpu = 0, l1 = 0; bool devFresh = false;
+        try
+        {
+            DevTelemetry d;
+            lock (devStatsLock) { devStats.TryGetValue(DevKey(s.deviceId), out d); }
+            if (d != null && d.ok && (DateTime.Now - d.at).TotalSeconds < 15)
+            {
+                devFresh = true; tx = d.txMbps; retr = d.retriedPerSec; lost = d.lostPerSec;
+                dcpu = d.cpuPctDev; l1 = d.load1;
+            }
+        }
+        catch { }
+
+        var row = new StringBuilder();
+        row.Append(DateTime.Now.ToString("HH:mm:ss")).Append(',').Append(fps).Append(',').Append(skipped)
+           .Append(',').Append(cur < 0 ? "" : cur.ToString()).Append(',').Append(avg.ToString("0.0"))
+           .Append(',').Append(jitter.ToString("0.0")).Append(',').Append(loss.ToString("0.0"))
+           .Append(',').Append(cpu.ToString("0.0")).Append(',').Append(devFresh ? tx.ToString("0.0") : "")
+           .Append(',').Append(devFresh ? retr.ToString("0.0") : "").Append(',').Append(devFresh ? lost.ToString("0.0") : "")
+           .Append(',').Append(devFresh ? dcpu.ToString("0.0") : "").Append(',').Append(devFresh ? l1.ToString("0.0") : "");
+        lock (s.csvBuf)
+        {
+            s.csvBuf.Add(row.ToString());
+            if (s.csvBuf.Count < 5) return;
+            string batch = string.Join(Environment.NewLine, s.csvBuf.ToArray()) + Environment.NewLine;
+            s.csvBuf.Clear();
+            try { File.AppendAllText(s.csvPath, batch, new System.Text.UTF8Encoding(false)); } catch { }
+        }
+    }
+
+    static string FpsSeriesText(CastSession s)
+    {
+        var items = s.fpsRing;
+        if (items.Count == 0) return "    (没采到帧率样本)\n";
+        DateTime last = items[items.Count - 1].t;
+        DateTime since = last.AddSeconds(-60);
+        var sb = new StringBuilder();
+        // 引擎的 FPS 计数起来之前那份是 0，别让它把"最低"压成 0；从第一次真正出帧开始算
+        int start = 0;
+        while (start < items.Count && items[start].fps == 0) start++;
+        if (start >= items.Count) return "    (这一路还没出过帧)\n";
+        int n = 0, sum = 0, skip = 0, min = int.MaxValue;
+        DateTime minAt = last;
+        for (int i = start; i < items.Count; i++)
+        {
+            var f = items[i];
+            if (f.t < since) continue;
+            n++; sum += f.fps; skip += f.skipped;
+            if (f.fps < min) { min = f.fps; minAt = f.t; }
+            sb.Append("    -" + Math.Round((last - f.t).TotalSeconds) + "s " + f.fps + "fps/+" + f.skipped + "  ");
+            if (n % 8 == 0) sb.AppendLine();
+        }
+        if (n == 0) return "    (最后一分钟内没有样本)\n";
+        sb.AppendLine();
+        sb.AppendLine("    小结：平均 " + Math.Round(sum / (double)n, 1) + "fps，最低 " + min + "fps（"
+            + minAt.ToString("HH:mm:ss") + "），跳帧累计 " + skip + "，覆盖 " + n + " 秒");
+        return sb.ToString();
+    }
+
     static string HostSummary(CastSession s)
     {
         int n = 0, bad = 0, maxMs = 0, sumMs = 0, jitterSum = 0, prev = -1, jitterN = 0;
@@ -2250,7 +2880,7 @@ public class MainForm : Form
         double avg = okN > 0 ? sumMs / (double)okN : 0;
         double jitter = jitterN > 0 ? jitterSum / (double)jitterN : 0;
         double loss = n > 0 ? bad * 100.0 / n : 0;
-        return string.Format("Ping 平均 {0:0.0}ms 最大 {1}ms 抖动 {2:0.0}ms 丢包 {3:0.0}%（{4} 个样本） · 投屏进程 CPU {5:0.0}%",
+        return string.Format("Ping 平均 {0:0.0}ms 最大 {1}ms 抖动 {2:0.0}ms 丢包 {3:0.0}%（{4} 个样本） · 投屏进程 CPU {5:0.0}%（单核算）",
             avg, maxMs, jitter, loss, n, s.cpuPct);
     }
 
@@ -2297,6 +2927,53 @@ public class MainForm : Form
         return sb.ToString();
     }
 
+    // 崩溃现场：不碰设备，本地立刻写一份。带完整输出、启动参数和本机那一秒的网络状态。
+    void WriteCrashScene(CastSession sess, int code, string[] last, string hostSnap, string traceText)
+    {
+        try
+        {
+            string dir = Path.Combine(DataDir, "logs");
+            Directory.CreateDirectory(dir);
+            string safe = (sess.deviceId ?? "unknown").Replace(':', '_').Replace('.', '_');
+            string file = Path.Combine(dir, "crash-" + safe + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("== 投屏进程异常终止 " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ==");
+            sb.AppendLine("设备: " + sess.deviceId + " (" + sess.deviceName + ")  模式: " + sess.mode + "  尺寸: " + sess.size);
+            sb.AppendLine("退出码: " + code + "  （不是正常退出，也不是设备断开，按进程自身异常记录）");
+            sb.AppendLine("这一路活了: " + (sess.startedAtDt == DateTime.MinValue
+                ? "未知" : Math.Round((DateTime.Now - sess.startedAtDt).TotalSeconds) + " 秒"));
+            sb.AppendLine("连续重连第: " + sess.retryGen + " 次");
+            sb.AppendLine("编码尺寸: " + sess.streamSize + "  最后帧率: " + sess.fps + " fps");
+            sb.AppendLine();
+            sb.AppendLine("-- 启动参数 --");
+            sb.AppendLine(sess.argv == null ? "" : string.Join(" ", sess.argv));
+            sb.AppendLine("-- 投屏进程完整输出（最多 240 行） --");
+            sb.AppendLine(string.Join("\n", last ?? new string[0]));
+            sb.AppendLine("-- 掉线瞬间本机的 TCP 连接 --");
+            sb.AppendLine(hostSnap ?? "");
+            sb.AppendLine("-- 本机到设备的网络心跳 --");
+            sb.AppendLine(traceText ?? "");
+            sb.AppendLine("-- 本机相关进程 --");
+            try
+            {
+                foreach (var p in Process.GetProcesses())
+                {
+                    string nm = p.ProcessName.ToLowerInvariant();
+                    if (nm != "scrcpy" && nm != "adb") continue;
+                    string path = "";
+                    try { path = p.MainModule.FileName; } catch { }
+                    sb.AppendLine(p.ProcessName + " pid=" + p.Id + " " + path);
+                }
+            }
+            catch { }
+            sb.AppendLine("-- 本机应用事件（崩溃前后 5 分钟） --");
+            sb.AppendLine(RecentEvents("Application", 5));
+            File.WriteAllText(file, sb.ToString(), new System.Text.UTF8Encoding(false));
+            Log("崩溃现场已保存 " + file);
+        }
+        catch (Exception ex) { Log("保存崩溃现场失败: " + ex.Message); }
+    }
+
     // 掉线现场：设备回来后把它的 Wi-Fi 状态、投屏进程最后的输出、最近几分钟 logcat 存成一份文件。
     // 掉线当时设备往往已经不可达，所以这里先等它回来（最多一分钟），拿到就存。
     async Task CaptureDropLog(string id, string sessionTail, string traceText, string hostSnap)
@@ -2309,14 +2986,19 @@ public class MainForm : Form
                 await Task.Delay(2000);
             }
             if (await DeviceState(id) != "device") { Log("掉线现场没抓到：设备一直没回来 " + id); return; }
+            // 采样顺序按"离掉线那一刻近的先跑"排：CPU 和负载先采，三万行 logcat 这种慢的放最后。
+            // 之前先 dump logcat 再采 CPU，取到的是掉线 8 秒后的状态，用来判断掉线瞬间的原因会误导。
+            // 设备 CPU 与 adbd 自己的占用：两次 /proc/stat 夹一个 0.7 秒窗口，再看 adbd 那行 top
+            var cp = await AdbT(9000, id, "shell",
+                "nproc; head -1 /proc/stat; sleep 0.7; head -1 /proc/stat; echo ---; top -b -n 1 -p $(pidof adbd) | tail -3");
+            var sy = await AdbT(12000, id, "shell",
+                "cat /proc/meminfo | head -8; echo ---; uptime; echo ---; dumpsys meminfo | head -18; echo ---; ps -A -o PID,PPID,RSS,NAME | grep -E 'app_process|adbd'");
+            var wf = await AdbT(8000, id, "shell", "dumpsys wifi | grep -E 'mWifiInfo|StatsCurr|Detailed state'");
+            var lb = await AdbT(6000, id, "shell", "logcat -g");
+            var dm = await AdbT(8000, id, "shell", "dmesg | tail -150");
             // logcat 里编解码器每帧都刷几行，不滤掉的话关键的 adbd / Wi-Fi / 内存事件会被冲没
             var lg = await AdbT(20000, id, "shell",
                 "logcat -d -b all -v time -t 30000 | grep -vE 'C2Unisoc|SimpleUnisoc|gralloc4|VSP |BufferPool|GraphicBufferSource'");
-            var wf = await AdbT(8000, id, "shell", "dumpsys wifi | grep -E 'mWifiInfo|StatsCurr|Detailed state'");
-            var sy = await AdbT(12000, id, "shell",
-                "cat /proc/meminfo | head -8; echo ---; uptime; echo ---; dumpsys meminfo | head -18; echo ---; ps -A -o PID,PPID,RSS,NAME | grep -E 'app_process|adbd'");
-            var lb = await AdbT(6000, id, "shell", "logcat -g");
-            var dm = await AdbT(8000, id, "shell", "dmesg | tail -150");
             string dir = Path.Combine(DataDir, "logs");
             Directory.CreateDirectory(dir);
             string safe = id.Replace(':', '_').Replace('.', '_');
@@ -2356,6 +3038,10 @@ public class MainForm : Form
             sb.AppendLine(RecentEvents("Application", 15));
             sb.AppendLine("-- 设备 Wi-Fi 状态 --");
             sb.AppendLine(wf == null ? "" : (wf.text ?? ""));
+            sb.AppendLine("-- 设备 CPU 与 adbd 占用（现场抓取那一刻） --");
+            sb.AppendLine(CpuSampleText(cp == null ? "" : cp.text));
+            sb.AppendLine("-- 设备端输入注入速率 --");
+            sb.AppendLine(InjectionRate(lg == null ? "" : lg.text));
             sb.AppendLine("-- 设备内存与负载 --");
             sb.AppendLine(sy == null ? "" : (sy.text ?? ""));
             sb.AppendLine("-- 设备日志缓冲区大小 --");
@@ -2369,6 +3055,72 @@ public class MainForm : Form
             Log("掉线现场已保存 " + file);
         }
         catch (Exception ex) { Log("保存掉线现场失败: " + ex.Message); }
+    }
+
+    // 把现场采到的 /proc 原始行折成人能看的一句：设备总占用（所有核合计）+ adbd 那行 top。
+    // 采样只发生在掉线之后，投屏进行中不对这台设备跑这些查询。
+    static string CpuSampleText(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return "(没采到)";
+        var parts = raw.Split(new[] { "---" }, StringSplitOptions.None);
+        var head = parts[0].Split('\n').Select(x => x.Trim())
+            .Where(x => x.Length > 0 && x.IndexOf(":") < 0).ToList();
+        string tail = parts.Length > 1 ? parts[1].Trim() : "";
+        if (head.Count < 3) return "采样读不出来，原始输出：" + raw.Trim();
+        int cores;
+        if (!int.TryParse(head[0], out cores) || cores <= 0) cores = 1;
+        double[] c1 = StatJiffies(head[1]), c2 = StatJiffies(head[2]);
+        double total = c2[0] - c1[0], idle = c2[1] - c1[1];
+        if (total <= 0) return "采样窗口太短，原始输出：" + raw.Trim();
+        double busy = (total - idle) / total * 100.0;
+        return "设备总 CPU " + busy.ToString("0.0") + "%（" + cores + " 核合计，0.7 秒窗口）"
+             + (tail.Length > 0 ? "；adbd：" + tail.Replace("\n", " / ") : "");
+    }
+
+    // /proc/stat 的 cpu 行：[0]=全部时间，[1]=空闲+IO 等待；其它行按两个数（utime,stime）求和
+    static double[] StatJiffies(string line)
+    {
+        var cols = (line ?? "").Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+        if (cols.Length == 0) return new[] { 0.0, 0.0 };
+        if (cols[0] == "cpu")
+        {
+            double all = 0, idle = 0;
+            for (int i = 1; i < cols.Length; i++)
+            {
+                double v;
+                if (!double.TryParse(cols[i], System.Globalization.NumberStyles.Any,
+                        System.Globalization.CultureInfo.InvariantCulture, out v)) continue;
+                all += v;
+                if (i == 4 || i == 5) idle += v;
+            }
+            return new[] { all, idle };
+        }
+        double u = 0, s = 0;
+        if (cols.Length > 0) double.TryParse(cols[0], out u);
+        if (cols.Length > 1) double.TryParse(cols[1], out s);
+        return new[] { u + s, 0.0 };
+    }
+
+    // 输入注入速率：数现场 logcat 里的注入行，取最后 10 秒这一段。
+    // 这个指标是今晚定位"设备被输入事件压满"时只能手工 grep 才看到的，固定进现场。
+    static string InjectionRate(string logcat)
+    {
+        if (string.IsNullOrEmpty(logcat)) return "(没采到)";
+        var hits = new List<double>();
+        foreach (var l in logcat.Split('\n'))
+        {
+            if (l.IndexOf("injection succeeded", StringComparison.OrdinalIgnoreCase) < 0) continue;
+            var m = System.Text.RegularExpressions.Regex.Match(l.Trim(), @"^\d\d-\d\d (\d\d):(\d\d):(\d\d)\.(\d+)");
+            if (!m.Success) continue;
+            double sec = int.Parse(m.Groups[1].Value) * 3600 + int.Parse(m.Groups[2].Value) * 60
+                       + int.Parse(m.Groups[3].Value) + int.Parse(m.Groups[4].Value) / 1000.0;
+            hits.Add(sec);
+        }
+        if (hits.Count == 0) return "现场 logcat 里没有输入注入记录";
+        double last = hits.Max();
+        int in10 = hits.Count(x => x >= last - 10.0);
+        return "现场 logcat 共 " + hits.Count + " 条注入；末条前 10 秒 " + in10 + " 条（约 "
+             + Math.Round(in10 / 10.0, 1) + " 条/秒）";
     }
 
     // ---------- 诊断面板：会话快照与按需设备采样 ----------
@@ -2457,15 +3209,37 @@ public class MainForm : Form
         });
     }
 
+    // 本机连到这台设备时用的是哪个本地地址：设备侧 ss 里那条隧道的对端就是它
+    static string LocalIpToward(string deviceIp)
+    {
+        try
+        {
+            foreach (var c in IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpConnections())
+            {
+                if (c.RemoteEndPoint.Address.ToString() != deviceIp) continue;
+                string la = c.LocalEndPoint.Address.ToString();
+                if (la.Length > 0 && la != "0.0.0.0") return la;
+            }
+        }
+        catch { }
+        return "";
+    }
+
     async Task SampleDevice(string key, string adbId)
     {
+        // adb 隧道那条 socket 要按对端查：手机上一两百条连接，直接 ss -tin 取前 80 行经常一条都不含
+        string devIp = (adbId ?? "").Contains(":") ? adbId.Split(':')[0] : "";
+        string pcIp = devIp.Length > 0 ? LocalIpToward(devIp) : "";
+        string ssCmd = pcIp.Length > 0
+            ? "ss -tin dst " + pcIp + " 2>/dev/null | head -40"
+            : "ss -tin 2>/dev/null | head -80";   // 认不出本机地址时退回老写法，至少不空
         string cmd = "echo @@W; cmd wifi status 2>/dev/null; echo @@N; cat /proc/net/dev 2>/dev/null; "
             + "echo @@L; cat /proc/loadavg 2>/dev/null; "
             + "echo @@M; grep -E '^(MemTotal|MemFree|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo 2>/dev/null; "
             + "echo @@C; nproc 2>/dev/null; "
             + "echo @@P; head -1 /proc/stat 2>/dev/null; "
             + "echo @@I; ip -o -4 addr show wlan0 2>/dev/null; "
-            + "echo @@S; ss -tin 2>/dev/null | head -80";
+            + "echo @@S; " + ssCmd;
         var r = await AdbT(6000, adbId, "shell", cmd);
         string text = r == null ? "" : (r.text ?? "");
         if (text.IndexOf("@@W", StringComparison.Ordinal) < 0)
@@ -2704,7 +3478,7 @@ public class MainForm : Form
     Dictionary<string, object> BuildStatsJson(CastSession s)
     {
         string deviceId, deviceName, mode, size, cfgBitrate, cfgMaxFps, cfgMaxSize, cfgVideoBuffer, cfgAudio, cfgAudioCodec, cfgAudioKbps, cfgAudioBuffer;
-        string videoCodec, audioCodec, tcpStates, streamSize;
+        string videoCodec, audioCodec, cfgVideoCodec, tcpStates, streamSize;
         int fps, skippedLast, tcpConns, retryGen, displayId;
         DateTime fpsAt, started;
         double cpuPct;
@@ -2716,6 +3490,7 @@ public class MainForm : Form
             deviceId = s.deviceId; deviceName = s.deviceName; mode = s.mode; size = s.size;
             cfgBitrate = s.cfgBitrate; cfgMaxFps = s.cfgMaxFps; cfgMaxSize = s.cfgMaxSize; cfgVideoBuffer = s.cfgVideoBuffer; cfgAudio = s.cfgAudio;
             cfgAudioCodec = s.cfgAudioCodec; cfgAudioKbps = s.cfgAudioKbps; cfgAudioBuffer = s.cfgAudioBuffer;
+            cfgVideoCodec = s.cfgVideoCodec;
             videoCodec = s.videoCodec; audioCodec = s.audioCodec; streamSize = s.streamSize;
             fps = s.fps; fpsAt = s.fpsAt; skippedLast = s.skippedLast;
             skipRing = new List<int>(s.skipRing);
@@ -2820,12 +3595,14 @@ public class MainForm : Form
             { "mode", mode }, { "size", size }, { "streamSize", streamSize }, { "displayId", displayId },
             { "uptimeSec", started == DateTime.MinValue ? 0 : (long)(DateTime.Now - started).TotalSeconds },
             { "retryGen", retryGen },
+            { "adopted", s.adopted },   // 接管窗口：引擎输出接不上，界面要按"读不到"说，别显示成 0
             { "cfg", new Dictionary<string, object> {
                 { "bitrateLabel", cfgBitrate }, { "bitrateMbps", R1(BitrateMbps(cfgBitrate)) },
                 { "maxFps", cfgMaxFps.Length > 0 ? cfgMaxFps : "不限" },
                 { "maxSize", cfgMaxSize }, { "videoBuffer", cfgVideoBuffer },
                 { "audio", cfgAudio }, { "audioCodec", cfgAudioCodec }, { "audioKbps", cfgAudioKbps },
-                { "audioBuffer", cfgAudioBuffer }, { "videoCodec", videoCodec }, { "audioCodecActual", audioCodec } } },
+                { "audioBuffer", cfgAudioBuffer }, { "videoCodec", videoCodec },
+                { "videoCodecCfg", cfgVideoCodec }, { "audioCodecActual", audioCodec } } },
             { "fps", new Dictionary<string, object> {
                 { "cur", fps }, { "skippedLast", skippedLast }, { "skippedPerMin", skipPerMin },
                 { "ageMs", fpsAt == DateTime.MinValue ? -1 : (long)(DateTime.Now - fpsAt).TotalMilliseconds },
@@ -2910,6 +3687,12 @@ public class MainForm : Form
         return v;
     }
 
+    static long Lng2(string v)
+    {
+        long n;
+        return long.TryParse((v ?? "").Trim(), out n) ? n : -1;
+    }
+
     static string Clip(string s, int max)
     {
         if (string.IsNullOrEmpty(s)) return "";
@@ -2953,11 +3736,39 @@ public class MainForm : Form
             }
             if (i == 3 || i == 10 || i == 20)
             {
-                string md = await FindMdnsAddr(ip, 1);
-                if (!string.IsNullOrEmpty(md) && !string.Equals(md, id, StringComparison.OrdinalIgnoreCase))
+                var ep = await FindMdnsEndpoint(ip, 1);
+                if (ep != null && !string.Equals(ep[0], id, StringComparison.OrdinalIgnoreCase))
                 {
-                    uiNotice = nm + " 换了端口（" + md + "），没有自动换地址去连，请到无线连接页点「连接」";
-                    Log("自动重连发现新地址 " + md + "，交给用户确认");
+                    string md = ep[0];
+                    string p0 = id.Contains(":") ? id.Split(':')[1] : "?";
+                    string p1 = md.Contains(":") ? md.Split(':')[1] : "?";
+                    string why = await PortDriftCheck(id, md);
+                    if (why != null)
+                    {
+                        uiNotice = nm + " 换了端口（" + md + "），" + why + "，没有自动连；请到无线连接页点「连接」或「找端口」";
+                        Log("自动重连不跟随新端口 " + md + "：" + why);
+                        return;
+                    }
+                    old.respawnId = md;
+                    var r2 = await again();
+                    var d2 = r2 as Dictionary<string, object>;
+                    bool ok2 = d2 != null && !d2.ContainsKey("error");
+                    if (ok2)
+                    {
+                        // 地址簿里那条旧端口换成新端口，身份（MAC/序列号/服务名）沿用；「上次设备」也跟着改
+                        await LearnIdentity(md, ep[1], nm, id);
+                        if (string.Equals(LoadLastDevice(), id, StringComparison.OrdinalIgnoreCase)) SaveLastDevice(md);
+                        uiNotice = nm + " 换了端口（" + p0 + " → " + p1 + "），已自动重连";
+                        Log("自动重连跟随新端口 " + id + " → " + md);
+                    }
+                    else
+                    {
+                        old.respawnId = "";
+                        // 按新端口也没起起来：别把这条验证用的连接留在列表里当在线设备
+                        try { await Run(adbExe, new[] { "disconnect", md }, 3000); } catch { }
+                        uiNotice = nm + " 换了端口（" + md + "），照新端口重连还是没成；请到无线连接页点「连接」";
+                        Log("自动重连按新端口 " + md + " 重启失败");
+                    }
                     return;
                 }
             }
@@ -2965,6 +3776,613 @@ public class MainForm : Form
         }
         uiNotice = nm + " 掉线了，一直没回到网络；自动重连已停止。设备分辨率保持原样，回来后可到「显示还原」页还原";
         Log("自动重连放弃 " + id);
+    }
+
+    // 「打字发送」：汉字走不了按键通道（引擎只发键码，`input text` 遇到中文直接报错），
+    // 所以这条路发的是成品文字：写电脑剪贴板 → 把这一路的投屏窗口带到前台 → 发一次 Ctrl+V。
+    // 引擎在注入 Ctrl+V 之前会自动把电脑剪贴板同步到设备（没勾 --no-clipboard-autosync 时），
+    // 手机上粘贴到的就是这段文字。抢不到前台就不硬发——那样 Ctrl+V 会落到别的窗口里，
+    // 改成只复制到剪贴板并提示按 Alt+V。
+    async Task<object> SendText(Dictionary<string, object> p)
+    {
+        string text = Ps(p, "text");
+        if (text.Length == 0) return Err("没有要发送的文字");
+        int pid; int.TryParse(Ps(p, "pid"), out pid);
+        IntPtr hwnd = IntPtr.Zero;
+        foreach (var pr in Process.GetProcessesByName("scrcpy"))
+        {
+            try
+            {
+                if (pid > 0 && pr.Id != pid) continue;
+                var h = pr.MainWindowHandle;
+                if (h != IntPtr.Zero) { hwnd = h; break; }
+            }
+            catch { }
+        }
+        try
+        {
+            Clipboard.Clear();
+            Clipboard.SetText(text);
+        }
+        catch (Exception ex) { return Err("写电脑剪贴板失败：" + ex.Message); }
+        if (hwnd == IntPtr.Zero)
+            return new Dictionary<string, object> { { "ok", false },
+                { "text", "没找到这一路的投屏窗口，文字已经复制到电脑剪贴板：切到投屏窗口按 Alt+V 粘贴" } };
+
+        IntPtr back = GetForegroundWindow();     // 发完把焦点还给程序自己
+        try { ShowWindow(hwnd, 9); } catch { }   // SW_RESTORE：最小化时先带回来
+        SetForegroundWindow(hwnd);
+        await Task.Delay(140);
+        if (GetForegroundWindow() != hwnd)
+            return new Dictionary<string, object> { { "ok", false },
+                { "text", "抢不到投屏窗口的焦点，不敢替你去按 Ctrl+V：文字已复制到电脑剪贴板，请手动切到投屏窗口按 Alt+V" } };
+        PasteCtrlV();
+        await Task.Delay(80);
+        if (back != IntPtr.Zero && back != hwnd) { try { SetForegroundWindow(back); } catch { } }
+        return new Dictionary<string, object> { { "ok", true },
+            { "text", "已发到手机当前输入框" } };
+    }
+
+    // Ctrl+V 用系统级注入：键码和 scrcpy 的粘贴快捷键一致，引擎会先同步剪贴板再送进设备
+    static void PasteCtrlV()
+    {
+        const byte VK_CONTROL = 0x11, VK_V = 0x56;
+        keybd_event(VK_CONTROL, 0, 0, UIntPtr.Zero);
+        keybd_event(VK_V, 0, 0, UIntPtr.Zero);
+        keybd_event(VK_V, 0, 2, UIntPtr.Zero);          // KEYUP
+        keybd_event(VK_CONTROL, 0, 2, UIntPtr.Zero);
+    }
+
+    // ── 投屏窗口下方的打字条（可选项，默认关）────────────────────────
+    // 为什么做成开关而不是自动弹：手机输入框有没有聚焦，投屏窗口不会告诉我们，
+    // 想"一开始打字就冒出来"只能全局监听键盘，那太侵扰。开关决定这条到底存不存在。
+    // 显示时不激活窗口：游戏时键盘焦点不会被抢走，要用鼠标点进去才打字。
+    class TypeDock : Form
+    {
+        public int pid;
+        MainForm host;
+        TextBox box;
+        Label tip;
+        bool ready;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x80;       // WS_EX_TOOLWINDOW：不进任务栏，也不进 Alt+Tab 列表
+                return cp;
+            }
+        }
+
+        public TypeDock(MainForm host, int pid, string deviceName)
+        {
+            this.host = host; this.pid = pid;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            // 不置顶：置顶会让它压在所有软件之上，切到别的应用后投屏窗口被挡住、条却还浮着。
+            // 层级靠"属主窗口"关系维持——永远在投屏窗口之上，投屏窗口被谁挡住它就一起被挡住。
+            TopMost = false;
+            StartPosition = FormStartPosition.Manual;
+            BackColor = Color.FromArgb(246, 247, 248);
+            Font = new Font("Microsoft YaHei UI", 9f);
+            ClientSize = new Size(420, 40);
+
+            var inner = new Panel { Left = 1, Top = 1, Width = 418, Height = 38, BackColor = Color.White };
+            inner.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(Color.FromArgb(207, 220, 230)))
+                    e.Graphics.DrawRectangle(pen, 0, 0, inner.Width - 1, inner.Height - 1);
+            };
+            box = new TextBox
+            {
+                Left = 10, Top = 10, Width = 300, BorderStyle = BorderStyle.None,
+                BackColor = Color.White, ForeColor = Color.FromArgb(28, 44, 60),
+                Font = new Font("Microsoft YaHei UI", 10.5f)
+            };
+            tip = new Label
+            {
+                Left = 318, Top = 11, Width = 66, Height = 18,
+                Text = "回车发送", TextAlign = ContentAlignment.MiddleRight,
+                ForeColor = Color.FromArgb(142, 161, 176), Font = new Font("Microsoft YaHei UI", 8.5f)
+            };
+            var btn = new Button
+            {
+                Left = 386, Top = 7, Width = 26, Height = 24, Text = "×",
+                FlatStyle = FlatStyle.Standard, TabStop = false
+            };
+            btn.Click += (s, e) => { host.CloseDock(pid); host.DockClosedHint(); };
+            box.KeyDown += (s, e) =>
+            {
+                // 输入法组词时的回车是选词，不能当发送
+                if (e.KeyCode == Keys.Enter && !e.Shift)
+                {
+                    e.SuppressKeyPress = true;
+                    host.DockSend(pid, box.Text);
+                }
+                else if (e.KeyCode == Keys.Escape) host.CloseDock(pid);
+            };
+            inner.Controls.Add(box);
+            inner.Controls.Add(tip);
+            inner.Controls.Add(btn);
+            Controls.Add(inner);
+            Text = "打字发送 · " + (deviceName ?? "");
+            ready = false;
+        }
+
+        // SWP_NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|SHOWWINDOW：显示但不抢层级、不抢焦点
+        const uint SWP_SHOW = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0040;
+
+        public void ShowNoActivate()
+        {
+            if (!IsHandleCreated) CreateControl();
+            if (!IsHandleCreated) CreateHandle();
+            if (!ready) { ready = true; ShowWindow(Handle, 4); }    // 第一次用 SW_SHOWNOACTIVATE 让它现身
+            else SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, SWP_SHOW);   // 之后只补显示，不动 z 序
+        }
+
+        public void Place(int left, int top, int width)
+        {
+            var sz = new Size(width, 40);
+            if (Location.X != left || Location.Y != top || Size != sz)
+                SetBounds(left, top, width, 40);
+        }
+
+        public void SetSent(string msg)
+        {
+            box.Clear();
+            tip.Text = msg;
+            var t = new System.Windows.Forms.Timer { Interval = 1600 };
+            t.Tick += (s, e) => { t.Stop(); t.Dispose(); tip.Text = "回车发送"; };
+            t.Start();
+        }
+
+        public void SetFailed(string msg)
+        {
+            tip.Text = msg;
+            var t = new System.Windows.Forms.Timer { Interval = 2600 };
+            t.Tick += (s, e) => { t.Stop(); t.Dispose(); tip.Text = "回车发送"; };
+            t.Start();
+        }
+    }
+
+    // 把打字条挂成投屏窗口的"属主窗口"：最小化/还原由系统带着走，层级永远在投屏窗口之上。
+    // 位置跟随用窗口移动事件钩子，拖动时即时贴过去；仍留一个 1 秒的定时器兜底（钩子漏了也能纠正）。
+    delegate void WinEventProc(uint hook, uint evt, IntPtr hwnd, int obj, int child, uint thread, uint msTime);
+    [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint evtMin, uint evtMax, IntPtr mod, WinEventProc cb, uint pid, uint tid, uint flags);
+    [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr hook);
+    [DllImport("user32.dll")] static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int idx, IntPtr val);
+
+    const uint EVENT_OBJECT_LOCATIONCHANGE = 0x000D;
+    const int GWLP_HWNDPARENT = -8;
+    WinEventProc winEventProc;      // 必须持有引用，否则会被回收掉
+    IntPtr locHook = IntPtr.Zero;
+
+    readonly Dictionary<int, TypeDock> docks = new Dictionary<int, TypeDock>();
+    // 用户点了 × 关掉的路：这一路不再自动挂回来，否则界面每 5 秒的重挂会把它"复活"
+    readonly List<int> dockDismissed = new List<int>();
+    System.Windows.Forms.Timer dockTimer;
+    bool dockWanted;
+
+    public void DockClosedHint() { uiNotice = "这一路的打字条已收起；要再打开，到「更多参数」把那个开关关一下再开"; }
+
+    void EnsureDockTimer()
+    {
+        if (dockTimer != null) return;
+        dockTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+        dockTimer.Tick += (s, e) => TrackDocks();
+        dockTimer.Start();
+    }
+
+    // 摆到投屏窗口下边；放不下就贴到上边，再放不下就压在工作区底边
+    void PlaceDock(TypeDock dock, IntPtr hwnd)
+    {
+        WinRect r;
+        if (!GetWindowRect(hwnd, out r) || r.right - r.left < 60) return;
+        int w = r.right - r.left;
+        var wa = Screen.FromHandle(hwnd).WorkingArea;
+        int top = r.bottom + 2;
+        if (top + 40 > wa.Bottom)
+        {
+            int above = r.top - 42;
+            top = above >= wa.Top ? above : wa.Bottom - 42;
+        }
+        int left = Math.Max(wa.Left, Math.Min(r.left, wa.Right - w));
+        dock.Place(left, top, Math.Min(w, wa.Width));
+    }
+
+    void TrackDocks()
+    {
+        var dead = new List<int>();
+        foreach (var kv in docks)
+        {
+            IntPtr hwnd = IntPtr.Zero;
+            try
+            {
+                var pr = Process.GetProcessById(kv.Key);
+                hwnd = pr.MainWindowHandle;
+            }
+            catch { }
+            if (hwnd == IntPtr.Zero) { dead.Add(kv.Key); continue; }
+            // 最小化时藏起来（有属主关系后系统多半已经带着藏了，这里兜一层）；恢复后自己回来
+            if (IsIconic(hwnd))
+            {
+                if (kv.Value.IsHandleCreated && IsWindowVisible(kv.Value.Handle)) ShowWindow(kv.Value.Handle, 0);
+                continue;
+            }
+            PlaceDock(kv.Value, hwnd);
+            if (kv.Value.IsHandleCreated && !IsWindowVisible(kv.Value.Handle)) kv.Value.ShowNoActivate();
+        }
+        foreach (var pid in dead) CloseDock(pid);
+        if (docks.Count == 0 && !dockWanted && dockTimer != null) dockTimer.Stop();
+    }
+
+    // 投屏窗口一移动/改大小就立刻重贴打字条：拖动时不再有 250 毫秒一跳的滞后
+    void OnWinEvent(uint hook, uint evt, IntPtr hwnd, int obj, int child, uint thread, uint msTime)
+    {
+        if (obj != 0 || child != 0) return;          // 只关心窗口本身，不关心子元素
+        foreach (var kv in docks)
+        {
+            IntPtr ch = IntPtr.Zero;
+            try { ch = Process.GetProcessById(kv.Key).MainWindowHandle; } catch { }
+            if (ch != IntPtr.Zero && ch == hwnd) { PlaceDock(kv.Value, hwnd); return; }
+        }
+    }
+
+    void EnsureLocHook()
+    {
+        if (locHook != IntPtr.Zero) return;
+        winEventProc = OnWinEvent;                    // 持引用，防回收
+        locHook = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE,
+            IntPtr.Zero, winEventProc, 0, 0, 0);      // OUTOFCONTEXT：回调投递到我们自己的消息循环
+    }
+
+    void OpenDock(int pid)
+    {
+        if (pid <= 0) return;
+        if (dockDismissed.Contains(pid)) return;   // 关过就不再挂
+        dockWanted = true;
+        EnsureDockTimer();
+        TypeDock d;
+        if (docks.TryGetValue(pid, out d) && !d.IsDisposed) { d.ShowNoActivate(); TrackDocks(); return; }
+        string nm = "";
+        foreach (var s in LiveSessions()) if (s.pid == pid) { nm = s.deviceName; break; }
+        var dock = new TypeDock(this, pid, nm.Length > 0 ? nm : "这一路");
+        docks[pid] = dock;
+        dock.CreateControl();
+        IntPtr cast = IntPtr.Zero;
+        try { cast = Process.GetProcessById(pid).MainWindowHandle; } catch { }
+        if (cast != IntPtr.Zero)
+        {
+            try { SetWindowLongPtr(dock.Handle, GWLP_HWNDPARENT, cast); } catch { }   // 属主：最小化/还原跟着走
+        }
+        EnsureLocHook();
+        dock.ShowNoActivate();
+        TrackDocks();
+    }
+
+    void CloseDock(int pid)
+    {
+        if (!dockDismissed.Contains(pid)) dockDismissed.Add(pid);
+        TypeDock d;
+        if (docks.TryGetValue(pid, out d))
+        {
+            docks.Remove(pid);
+            try { d.Close(); d.Dispose(); } catch { }
+        }
+    }
+
+    void CloseAllDocks()
+    {
+        dockWanted = false;
+        foreach (var pid in new List<int>(docks.Keys)) CloseDock(pid);
+        dockDismissed.Clear();   // 开关关了再开算"我要重新要"，之前逐路关掉的记录不再拦
+    }
+
+    // 打字条发出去的文字走的是和面板一样的路：剪贴板 + 带起投屏窗口 + Ctrl+V，
+    // 粘贴完焦点会自动回到打字条（SendText 里记的就是发之前的前台窗口），所以能连续打字
+    public async void DockSend(int pid, string text)
+    {
+        if (string.IsNullOrEmpty((text ?? "").Trim())) return;
+        var p = new Dictionary<string, object> { { "pid", pid.ToString() }, { "text", text } };
+        TypeDock d;
+        try
+        {
+            var rr = await SendText(p);
+            var r = rr as Dictionary<string, object>;
+            bool ok = r != null && r.ContainsKey("ok") && Convert.ToBoolean(r["ok"]);
+            if (docks.TryGetValue(pid, out d))
+            {
+                if (ok) d.SetSent("已发送");
+                else d.SetFailed(r != null && r.ContainsKey("text") ? Clip(Convert.ToString(r["text"]), 18) : "没发出去");
+            }
+        }
+        catch (Exception ex)
+        {
+            if (docks.TryGetValue(pid, out d)) d.SetFailed("发送失败");
+            Log("打字条发送异常: " + ex.Message);
+        }
+    }
+
+    // 「发送文件到手机」第一步：弹系统文件选择框。
+    // WebView2 里的 <input type=file> 只能给出文件名和字节流，拿不到真实本地路径，
+    // 而 adb push 要的正是完整路径 —— 所以选文件这一步必须由原生对话框来。
+    Dictionary<string, object> PickFiles()
+    {
+        using (var dlg = new OpenFileDialog())
+        {
+            dlg.Title = "选择要发到手机的文件";
+            dlg.Multiselect = true;
+            dlg.CheckFileExists = true;
+            dlg.RestoreDirectory = true;
+            if (dlg.ShowDialog(this) != DialogResult.OK)
+                return new Dictionary<string, object> { { "ok", false }, { "canceled", true }, { "paths", new List<object>() } };
+            var arr = new List<object>();
+            foreach (var f in dlg.FileNames) arr.Add(f);
+            return new Dictionary<string, object> { { "ok", true }, { "paths", arr } };
+        }
+    }
+
+    // 第二步：逐个 adb push 到手机 Download，媒体文件补一次媒体扫描，让它立刻出现在相册与文件管理器里。
+    // 目标目录不加中文子目录：现场验证过部分 ROM 的媒体扫描对非 ASCII 路径不认，落在 Download 最稳。
+    async Task<object> PushFiles(Dictionary<string, object> p)
+    {
+        string id = Ps(p, "id");
+        if (id.Length == 0) return Err("先到「投屏」页选中一台设备");
+        if (adbExe == null) return Err("没找到 adb");
+        var raw = (p == null || !p.ContainsKey("paths")) ? null : p["paths"] as System.Collections.IEnumerable;
+        var paths = new List<object>();
+        if (raw != null) foreach (var x in raw) paths.Add(x);   // JSON 数组到 .NET 侧可能是 object[]，按序列统一处理
+        if (paths.Count == 0) return Err("没有要发送的文件");
+        if (await DeviceState(id) != "device") return Err("这台设备现在连不上");
+
+        string dir = "/sdcard/Download";
+        var done = new List<object>();
+        int okN = 0;
+        long totalBytes = 0;
+        foreach (var o in paths)
+        {
+            string src = Convert.ToString(o);
+            totalBytes += File.Exists(src) ? new FileInfo(src).Length : 0;
+        }
+        foreach (var o in paths)
+        {
+            string src = Convert.ToString(o);
+            var one = new Dictionary<string, object> { { "name", Path.GetFileName(src) }, { "ok", false } };
+            done.Add(one);
+            if (!File.Exists(src)) { one["text"] = "文件已不在原来的位置"; continue; }
+            string name = Path.GetFileName(src);
+            string dst = dir + "/" + name;
+            // adb push 不给进度，超时按体积放宽：本地读 + 无线写，保守估 1MB/秒，再加 45 秒底
+            long mb = Math.Max(1, new FileInfo(src).Length / 1048576);
+            int ms = (int)Math.Min(600000, 45000 + mb * 1500);
+            uiNotice = "正在发送 " + name + "（约 " + mb + " MB）…";
+            var push = Run(adbExe, new[] { "-s", id, "push", src, dst }, ms);
+            if (mb >= 20)
+            {
+                // 大文件才轮询设备侧已写入的字节数：这条查询走同一隧道，小文件不值得为进度多跑
+                while (!push.IsCompleted)
+                {
+                    await Task.Delay(1500);
+                    long got = 0;
+                    try { var sz = await AdbT(4000, id, "shell", "stat -c %s '" + dst + "' 2>/dev/null"); long.TryParse((sz.text ?? "").Trim(), out got); } catch { }
+                    uiNotice = "正在发送 " + name + "：" + (got / 1048576) + " / " + mb + " MB";
+                }
+            }
+            var r = await push;
+            string tx = (r.text ?? "").Trim();
+            bool ok = r.ok && tx.IndexOf("error", StringComparison.OrdinalIgnoreCase) < 0
+                      && tx.IndexOf("failed", StringComparison.OrdinalIgnoreCase) < 0;
+            if (!ok) { one["text"] = tx.Length > 0 ? tx : "发送失败"; continue; }
+            one["ok"] = true;
+            one["dst"] = dst;
+            okN++;
+            // 媒体文件补一次扫描；APK 之类不扫（扫了也没用，装它要在手机上点或走 install）
+            string ext = Path.GetExtension(name).ToLowerInvariant();
+            if (".jpg|.jpeg|.png|.webp|.gif|.mp4|.mov|.mkv|.mp3|.m4a|.wav|.aac|.flac".Contains(ext))
+            {
+                var sc = await AdbT(8000, id, "shell", "am", "broadcast",
+                    "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", "file://" + dst);
+                one["scanned"] = sc != null && sc.ok;
+            }
+        }
+        uiNotice = okN == paths.Count
+            ? ("已发送 " + okN + " 个文件到手机 Download")
+            : ("发送完成：" + okN + "/" + paths.Count + " 成功");
+        Log("发送文件 " + id + "：" + okN + "/" + paths.Count + " 成功，共 " + (totalBytes / 1048576) + " MB");
+        RecordTransfers("to", LookupName(LoadNames(), "", id), done, "/sdcard/Download");
+        return new Dictionary<string, object> {
+            { "ok", okN == paths.Count }, { "done", okN }, { "total", paths.Count },
+            { "dir", dir }, { "items", done } };
+    }
+
+    // ── 文件互传（走 adb，双向）─────────────────────────────────────
+    // 只开放三个常用目录：够用，也避免把整个文件系统暴露成一个可点开的列表。
+    static readonly string[] RemoteDirs = new string[] { "Download", "DCIM/Camera", "DCIM/Screenshots" };
+
+    string RecvDirFile { get { return Path.Combine(DataDir, "receive-dir.txt"); } }
+    string DefaultRecvDir
+    {
+        get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "水月清影"); }
+    }
+
+    // 取回文件的落地目录：默认 下载/水月清影，可以改成自定义文件夹。
+    // 记下的目录不存在或读不到（换盘、拔了移动硬盘）就自动退回默认，不让取回直接失败。
+    string ReceiveDir
+    {
+        get
+        {
+            string d = DefaultRecvDir;
+            try
+            {
+                if (File.Exists(RecvDirFile))
+                {
+                    string saved = (File.ReadAllText(RecvDirFile) ?? "").Trim();
+                    if (saved.Length > 0 && Directory.Exists(saved)) d = saved;
+                }
+            }
+            catch { }
+            try { Directory.CreateDirectory(d); } catch { }
+            return d;
+        }
+    }
+
+    Dictionary<string, object> PickReceiveDir()
+    {
+        using (var dlg = new FolderBrowserDialog())
+        {
+            dlg.Description = "选择取回文件放到哪里";
+            try { dlg.SelectedPath = ReceiveDir; } catch { }
+            dlg.ShowNewFolderButton = true;
+            if (dlg.ShowDialog(this) != DialogResult.OK)
+                return new Dictionary<string, object> { { "ok", false }, { "canceled", true } };
+            try { File.WriteAllText(RecvDirFile, dlg.SelectedPath.TrimEnd((char)92), new System.Text.UTF8Encoding(false)); }
+            catch (Exception ex) { return Err("记不下来：" + ex.Message); }
+            Log("接收文件夹改为 " + ReceiveDir);
+            return new Dictionary<string, object> { { "ok", true }, { "dir", ReceiveDir }, { "default", DefaultRecvDir } };
+        }
+    }
+
+    Dictionary<string, object> ResetReceiveDir()
+    {
+        try { if (File.Exists(RecvDirFile)) File.Delete(RecvDirFile); } catch { }
+        return new Dictionary<string, object> { { "ok", true }, { "dir", ReceiveDir }, { "text", "已回到默认位置" } };
+    }
+
+    Dictionary<string, object> ReceiveDirInfo()
+    {
+        return new Dictionary<string, object> {
+            { "ok", true }, { "dir", ReceiveDir }, { "default", DefaultRecvDir },
+            { "custom", !string.Equals(ReceiveDir, DefaultRecvDir, StringComparison.OrdinalIgnoreCase) } };
+    }
+
+    async Task<object> ListRemote(Dictionary<string, object> p)
+    {
+        string id = Ps(p, "id");
+        if (id.Length == 0) return Err("先到「投屏」页选一台设备");
+        string sub = Ps(p, "dir", "Download");
+        if (!RemoteDirs.Contains(sub)) sub = "Download";
+        string path = "/sdcard/" + sub;
+        if (await DeviceState(id) != "device") return Err("这台设备现在连不上");
+        // %F 用来滤掉目录；用竖线分隔，文件名里的空格和中文都不受影响
+        var r = await AdbT(9000, id, "shell", "cd '" + path + "' && stat -c '%s|%Y|%F|%n' * 2>/dev/null | tail -120");
+        var items = new List<Dictionary<string, object>>();
+        foreach (var line in (r.text ?? "").Split((char)10))
+        {
+            var t = line.Trim();
+            if (t.Length == 0) continue;
+            // 用竖线分隔：%F 是"regular file"这种带空格的词组，用空格切会把文件名切成半截
+            var sp = t.Split(new[] { '|' }, 4);
+            if (sp.Length < 4) continue;
+            long sz, mt;
+            if (!long.TryParse(sp[0].Trim(), out sz) || !long.TryParse(sp[1].Trim(), out mt)) continue;
+            if (sp[2].Trim() != "regular file") continue;
+            items.Add(new Dictionary<string, object> {
+                { "name", sp[3].Trim() }, { "size", sz }, { "mtime", mt }, { "path", path + "/" + sp[3].Trim() } });
+        }
+        var sorted = items.OrderByDescending(x => Convert.ToInt64(x["mtime"])).Take(40).ToList<object>();
+        return new Dictionary<string, object> {
+            { "ok", true }, { "dir", path }, { "items", sorted },
+            { "recv", ReceiveDir }, { "count", sorted.Count } };
+    }
+
+    // ── 最近传输留痕 ──────────────────────────────────────────────
+    // 传完只有一行提示，过一会儿就找不到"刚才传到哪了、有没有成功"，所以落一份短记录。
+    string TransfersFile { get { return Path.Combine(DataDir, "transfers.json"); } }
+
+    void RecordTransfers(string kind, string devName, List<object> items, string where)
+    {
+        try
+        {
+            var all = (ReadJson(TransfersFile) as List<object>) ?? new List<object>();
+            foreach (var o in items)
+            {
+                var it = o as Dictionary<string, object>;
+                if (it == null) continue;
+                all.Add(new Dictionary<string, object> {
+                    { "at", DateTime.Now.ToString("MM-dd HH:mm") },
+                    { "kind", kind }, { "dev", devName },
+                    { "name", Convert.ToString(it["name"]) },
+                    { "ok", it.ContainsKey("ok") && Convert.ToBoolean(it["ok"]) },
+                    { "kb", it.ContainsKey("sizeKb") ? it["sizeKb"] : 0 },
+                    { "where", it.ContainsKey("local") ? Convert.ToString(it["local"]) : where },
+                    { "note", it.ContainsKey("text") ? Clip(Convert.ToString(it["text"]), 60) : "" } });
+            }
+            while (all.Count > 60) all.RemoveAt(0);
+            WriteJson(TransfersFile, all);
+        }
+        catch (Exception ex) { Log("记传输记录失败: " + ex.Message); }
+    }
+
+    object Transfers()
+    {
+        var all = (ReadJson(TransfersFile) as List<object>) ?? new List<object>();
+        all.Reverse();     // 最近的排前面
+        return new Dictionary<string, object> { { "ok", true }, { "items", all }, { "recv", ReceiveDir } };
+    }
+
+    Dictionary<string, object> OpenReceiveDir()
+    {
+        try
+        {
+            string d = ReceiveDir;
+            Process.Start("explorer.exe", d);
+            return new Dictionary<string, object> { { "ok", true }, { "dir", d } };
+        }
+        catch (Exception ex) { return Err(ex.Message); }
+    }
+
+    // 从手机取回：adb pull 不吐进度，就轮询本地落地的文件大小（不占设备侧通道）
+    async Task<object> PullFiles(Dictionary<string, object> p)
+    {
+        string id = Ps(p, "id");
+        if (id.Length == 0) return Err("先到「投屏」页选一台设备");
+        if (adbExe == null) return Err("没找到 adb");
+        var raw = (p == null || !p.ContainsKey("paths")) ? null : p["paths"] as System.Collections.IEnumerable;
+        var paths = new List<string>();
+        if (raw != null) foreach (var x in raw) paths.Add(Convert.ToString(x));
+        if (paths.Count == 0) return Err("没有要取回的文件");
+        if (await DeviceState(id) != "device") return Err("这台设备现在连不上");
+
+        string dir = ReceiveDir;
+        var done = new List<object>();
+        int okN = 0;
+        foreach (var rp in paths)
+        {
+            string name = rp.Contains("/") ? rp.Substring(rp.LastIndexOf('/') + 1) : rp;
+            var one = new Dictionary<string, object> { { "name", name }, { "ok", false } };
+            done.Add(one);
+            string local = Path.Combine(dir, name);
+            if (File.Exists(local)) local = Path.Combine(dir, Path.GetFileNameWithoutExtension(name) + "-1" + Path.GetExtension(name));
+            long mb = 1;
+            try
+            {
+                var sz = await AdbT(6000, id, "shell", "stat -c %s '" + rp + "' 2>/dev/null");
+                long.TryParse((sz.text ?? "").Trim(), out mb);
+                mb = Math.Max(1, mb / 1048576);
+            }
+            catch { }
+            var pull = Run(adbExe, new[] { "-s", id, "pull", rp, local }, (int)Math.Min(900000, 30000 + mb * 2000));
+            while (!pull.IsCompleted)
+            {
+                await Task.Delay(500);
+                long got = 0;
+                try { if (File.Exists(local)) got = new FileInfo(local).Length; } catch { }
+                uiNotice = "正在从手机取回 " + name + "（已落地 " + (got / 1024) + " KB）…";
+            }
+            var r = await pull;
+            string tx = (r.text ?? "").Trim();
+            bool ok = r.ok && File.Exists(local) && tx.IndexOf("error", StringComparison.OrdinalIgnoreCase) < 0;
+            if (!ok) { one["text"] = tx.Length > 0 ? Clip(tx, 120) : "取回失败"; continue; }
+            one["ok"] = true; one["local"] = local; one["sizeKb"] = new FileInfo(local).Length / 1024;
+            okN++;
+        }
+        uiNotice = okN == paths.Count ? ("已取回 " + okN + " 个文件到 下载/水月清影") : ("取回完成：" + okN + "/" + paths.Count + " 成功");
+        Log("取回文件 " + id + "：" + okN + "/" + paths.Count);
+        RecordTransfers("from", LookupName(LoadNames(), "", id), done, dir);
+        return new Dictionary<string, object> {
+            { "ok", okN == paths.Count }, { "done", okN }, { "total", paths.Count },
+            { "dir", dir }, { "items", done } };
     }
 
     Task<object> ListWindows()
@@ -3236,15 +4654,34 @@ public class MainForm : Form
 
     async Task<List<string>> ConnectedWireless()
     {
-        var r = await Run(adbExe, new[] { "devices" });
-        var list = new List<string>();
+        // 用 -l：同一台设备 wireless 连上后，adb 会同时给出「IP:端口」和「adb-<序列号>-xxx._adb-tls-connect._tcp」
+        // 两条，靠 device: 字段（机型上报的序列号）认出来是同一台，否则上层会把它当两台设备列出来。
+        var r = await Run(adbExe, new[] { "devices", "-l" });
+        var order = new List<string>();
+        var bySerial = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var line in r.text.Split('\n'))
         {
             // 必须先 Trim：Windows 下行尾带回车，不去掉会让状态值变成「device\r」，一台都判不出来
             var p = line.Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-            if (p.Length >= 2 && p[1] == "device" && IsWirelessId(p[0])) list.Add(p[0]);
+            if (p.Length < 2 || p[1] != "device" || !IsWirelessId(p[0])) continue;
+            string id = p[0];
+            string serial = "";
+            foreach (var t in p)
+                if (t.StartsWith("device:", StringComparison.OrdinalIgnoreCase)) { serial = t.Substring(7); break; }
+            if (serial.Length == 0) { order.Add(id); continue; }
+            int idx;
+            if (bySerial.TryGetValue(serial, out idx))
+            {
+                // 已经收过这台：优先留「IP:端口」那条（能直接断开、能当普通地址用），mDNS 名只做兜底
+                string kept = order[idx];
+                if (kept.IndexOf("_adb-tls-", StringComparison.OrdinalIgnoreCase) >= 0 && id.IndexOf("_adb-tls-", StringComparison.OrdinalIgnoreCase) < 0)
+                    order[idx] = id;
+                continue;
+            }
+            bySerial[serial] = order.Count;
+            order.Add(id);
         }
-        return list;
+        return order;
     }
 
     class MdnsScan { public List<WifiDev> devs = new List<WifiDev>(); public int rawEntries; public string raw = ""; }
@@ -3362,11 +4799,59 @@ public class MainForm : Form
             if (claimed.Contains(eip)) usedEntries.Add(e0.addr);
         }
 
+        // 广播只说明「手机开着无线调试」，不说明「这台手机认这台电脑」：Android 只要开关打开就广播
+        // _adb-tls-connect，跟配没配对无关。所以每条广播先真连一次（验完立刻断开），
+        // 才敢在界面上写「可直连」；被拒的就是配对密钥失效，必须标成「需重新配对」。
+        var mdnsProbe = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var mdnsProbeTasks = new List<Task>();
+        foreach (var dev in mdns.devs)
+        {
+            if (string.IsNullOrEmpty(dev.ip) || claimed.Contains(dev.ip) || dev.connAddr == null) continue;
+            int mport = 0;
+            var mparts = dev.connAddr.Split(':');
+            if (mparts.Length == 2) int.TryParse(mparts[1], out mport);
+            var md0 = dev; int mp0 = mport;
+            mdnsProbeTasks.Add(Task.Run(async () =>
+            {
+                string v = await ProbeAdbPort(md0.ip, mp0, true);
+                lock (mdnsProbe) mdnsProbe[md0.ip] = v;
+            }));
+        }
+        if (mdnsProbeTasks.Count > 0) await Task.WhenAll(mdnsProbeTasks);
+
         // 1) 广播里的设备：端口现成，最先列
         foreach (var dev in mdns.devs)
         {
             if (string.IsNullOrEmpty(dev.ip) || claimed.Contains(dev.ip)) continue;
             string addr = dev.connAddr ?? dev.pairAddr ?? dev.ip;
+            // kind 决定界面那个标签：只有真连通过才是「可直连」
+            string kind, note;
+            if (dev.connAddr == null)
+            {
+                kind = "pairing";
+                note = "这台正在等配对：在手机「无线调试 → 使用配对码配对设备」里看配对码，填进来连一次。";
+            }
+            else
+            {
+                string verdict;
+                mdnsProbe.TryGetValue(dev.ip, out verdict);
+                if (verdict == "adb") { kind = "connect"; note = ""; }
+                else if (verdict == "auth")
+                {
+                    kind = "needspair";
+                    note = "广播收到了，但手机不认这台电脑的密钥（配对已失效）。在手机上打开「无线调试 → 使用配对码配对设备」，把配对码填进来重新配一次。";
+                }
+                else if (verdict == "notadb")
+                {
+                    kind = "unreachable";
+                    note = "端口开着，但连上去不是无线调试（可能是厂商自己的服务占了这个端口）。";
+                }
+                else
+                {
+                    kind = "unreachable";
+                    note = "端口连不上：手机可能换了端口，也可能无线调试刚被关掉。点「找端口」重扫这一台。";
+                }
+            }
             WifiEntry entry = entries.FirstOrDefault(e =>
                 (!string.IsNullOrEmpty(dev.serial) &&
                  (IdEq(e.serial, dev.serial) || IdEq(e.mdnsId, dev.serial))) ||
@@ -3381,16 +4866,18 @@ public class MainForm : Form
                 if (dev.connAddr != null && entry.addr != dev.connAddr)
                 {
                     devices.Add(new Dictionary<string, object> {
-                        { "addr", dev.connAddr }, { "kind", "connect" }, { "connected", false },
+                        { "addr", dev.connAddr }, { "kind", kind }, { "connected", false },
                         { "name", name }, { "movedFrom", entry.addr }, { "bookAddr", entry.addr },
-                        { "note", "这台设备换了 IP，点「连接」即可；扫描不会自动连接。" }, { "canRecover", true } });
+                        { "note", kind == "connect" ? "这台设备换了 IP，端口验证过，点「连接」即可；扫描不会自动连接。" : note },
+                        { "pairAddr", dev.pairAddr ?? "" }, { "canRecover", true } });
                     claimed.Add(dev.ip);
                     continue;
                 }
             }
             devices.Add(new Dictionary<string, object> {
-                { "addr", addr }, { "kind", dev.connAddr != null ? "connect" : "pairing" },
-                { "connected", false }, { "name", name } });
+                { "addr", addr }, { "kind", kind },
+                { "connected", false }, { "name", name }, { "note", note },
+                { "pairAddr", dev.pairAddr ?? "" } });
             claimed.Add(dev.ip);
         }
 
@@ -3555,12 +5042,18 @@ public class MainForm : Form
         WriteJson(PortCacheFile, map);
     }
 
-    async Task<string> ProbeAdbPort(string ip, int port)
+    // mdnsConnect=true 表示这个端口是从 _adb-tls-connect 广播里拿的：广播由 adbd 自己发出，
+    // 能收到就证明无线调试在跑、端口就是 adbd 的。于是「TCP 通但 adb connect 失败」只剩一种解释——
+    // 手机不认本机密钥（配对失效）。注意一加/OPPO 这类机器在这种情况下只回笼统的 failed to connect，
+    // 不会出现 failed to authenticate，所以不能靠报错文本判，只能靠「端口来源 + 广播存在」判。
+    async Task<string> ProbeAdbPort(string ip, int port, bool mdnsConnect = false)
     {
         if (port <= 0) return "closed";
         string addr = ip + ":" + port;
         string cached;
-        if (PortCacheTryGet(addr, out cached)) return cached;
+        // 广播来的端口不采信「notadb」旧结论：那可能是配对失效时留下的，用户刚配对好还按旧结论显示就错了。
+        // 只有当场验成 adb 的缓存可以直接用（省一次 2.5 秒的试探）。
+        if (PortCacheTryGet(addr, out cached) && (!mdnsConnect || cached == "adb")) return cached;
         // 这条地址已经连着：扫描不探也不断。探针结束会执行 adb disconnect，
         // 那一下会把用户正在用的连接掐掉（曾经因此表现为"什么都没干也掉线"）。
         try
@@ -3580,8 +5073,10 @@ public class MainForm : Form
         {
             // 扫描里的验证要克制：连接最多等 2.5 秒，判定最多再等 2 秒
             var cv = await ConnectVerified(addr, 2000, 2500);
-            verdict = (bool)cv["ok"] ? "adb"
-                : ("unauthorized".Equals(Convert.ToString(cv["state"])) ? "auth" : "notadb");
+            if ((bool)cv["ok"]) verdict = "adb";
+            else if ("unauthorized".Equals(Convert.ToString(cv["state"]))) verdict = "auth";
+            else if (mdnsConnect) verdict = ForeignAdbOwner().Length > 0 ? "foreignadb" : "auth";
+            else verdict = "notadb";
         }
         catch { verdict = "notadb"; }
         PortGate.Release();
@@ -4626,25 +6121,110 @@ public class MainForm : Form
     // 广播会间歇断档：点「找端口」时先廉价重查，命中就不用扫端口段
     async Task<string> FindMdnsAddr(string ip, int rounds)
     {
+        var ep = await FindMdnsEndpoint(ip, rounds);
+        return ep == null ? null : ep[0];
+    }
+
+    // 广播里查这台 IP 现在的无线调试地址：[0]=ip:端口，[1]=服务实例名（认人用）。
+    // 只认 _adb-tls-connect，不猜端口、不扫端口段。
+    async Task<string[]> FindMdnsEndpoint(string ip, int rounds)
+    {
         for (int i = 0; i < rounds; i++)
         {
             var r = await Run(adbExe, new[] { "mdns", "services" }, 3000);
             foreach (var line in (r.text ?? "").Split('\n'))
             {
-                string l = line.Trim();
-                if (l.Length == 0 || l.StartsWith("List of")) continue;
-                if (l.IndexOf("_adb-tls-connect", StringComparison.OrdinalIgnoreCase) < 0) continue;
-                foreach (var x in l.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries))
-                {
-                    if (!x.StartsWith(ip + ":", StringComparison.OrdinalIgnoreCase)) continue;
-                    string port = x.Substring(ip.Length + 1);
-                    if (port.Length > 0 && port.All(char.IsDigit)) return x;
-                }
+                var tk = line.Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                if (tk.Length < 3) continue;
+                if (line.IndexOf("_adb-tls-connect", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                string ep = tk[tk.Length - 1];
+                string[] hp = ep.Split(':');
+                if (hp.Length != 2 || !hp[0].Equals(ip, StringComparison.OrdinalIgnoreCase)) continue;
+                if (hp[1].Length == 0 || !hp[1].All(char.IsDigit)) continue;
+                return new[] { ep, tk[0] };
             }
             if (i + 1 < rounds) await Task.Delay(500);
         }
         return null;
     }
+
+    // 端口漂了要不要自动跟。返回 null 表示可以跟；否则给一句原因，界面照着说。
+    // 只有拿到正面证据说"不是同一台"才拦：网卡地址变了（DHCP 把地址给了别人）、
+    // 型号和名称表里这台 IP 记的对不上、或读到的序列号属于另一台。
+    // 证据缺失时照常跟——同 IP 上重新广播出来的无线调试端口，本身就是同一台的证据。
+    async Task<string> PortDriftCheck(string oldAddr, string newAddr)
+    {
+        string ip = HostOf(newAddr);
+        var e = LoadWifiEntries().FirstOrDefault(
+            x => string.Equals(x.addr, oldAddr, StringComparison.OrdinalIgnoreCase)
+              || string.Equals(x.addr, newAddr, StringComparison.OrdinalIgnoreCase));
+        string nowMac = GetMac(ip);
+        if (e != null && e.mac.Length > 0 && nowMac.Length > 0
+            && !string.Equals(e.mac, nowMac, StringComparison.OrdinalIgnoreCase))
+            return "这个 IP 上的网卡地址变了（" + e.mac + " → " + nowMac + "），像是别的设备占了这个地址";
+
+        // 锚点用名称表：端口会漂，"这台 IP 是哪台设备"是我们一直在维护的对应关系
+        var names = LoadNames();
+        string anchor = SaneName(LookupName(names, "", oldAddr));
+        if (anchor.Length == 0) anchor = SaneName(LookupName(names, "", ip));
+
+        await PortGate.WaitAsync();
+        DeviceIdentity got = null;
+        bool linked = false;
+        try
+        {
+            var cv = await ConnectVerified(newAddr, 2500, 4000);
+            linked = cv != null && (bool)cv["ok"];
+            got = linked ? await ReadDeviceIdentity(newAddr) : null;
+        }
+        finally { PortGate.Release(); }
+        // C# 5 不能在 finally 里 await，收尾判断放在闸门外面
+        string refuse = null;
+        if (!linked) refuse = "新端口试连没成功";
+        else if (got == null) refuse = "新端口读不到设备身份";
+        else
+        {
+            if (e != null && e.serial.Length > 0 && got.serial.Length > 0 && !IdEq(e.serial, got.serial))
+                refuse = "新端口上的序列号不是原来那台（" + got.serial + "）";
+            string a = NormModel(anchor), g = NormModel(got.model);
+            if (refuse == null && a.Length > 0 && g.Length > 0 && a != g)
+                refuse = "新端口上是另一台设备（型号 " + got.model + "，这台 IP 原来记的是 " + anchor + "）";
+            string bySerial = got.serial.Length > 0 ? SaneName(LookupName(names, got.serial, "")) : "";
+            string bs = NormModel(bySerial);
+            if (refuse == null && a.Length > 0 && bs.Length > 0 && a != bs)
+                refuse = "新端口上的序列号属于另一台设备（" + got.serial + " → " + bySerial + "）";
+        }
+        // 拦下来才断开这条临时连接。放行时要把它留着：紧接着就要用这个地址重连，
+        // scrcpy 自己不会替我们 adb connect，断了再起只会报"找不到设备"。
+        if (refuse != null)
+        {
+            try { await Run(adbExe, new[] { "disconnect", newAddr }, 3000); } catch { }
+            return refuse;
+        }
+        driftName = got.model;
+        return null;
+    }
+
+    // 名称表里混着早先读取失败时记下的垃圾值（"error: closed"、"offline" 这类），
+    // 它们不能当身份锚点，否则同一台设备会被判成"另一台"，端口漂了就永远不敢自动跟
+    static string SaneName(string s)
+    {
+        string low = (s ?? "").Trim().ToLowerInvariant();
+        if (low.Length == 0 || low.Contains("error") || low.Contains("closed") || low.Contains("offline")
+            || low.Contains("unknown") || low.Contains("unauthorized") || low.Contains("not found")) return "";
+        return (s ?? "").Trim();
+    }
+
+    // 型号名各家写法不一（RG Rotate / RG_Rotate / rg-rotate 都可能出现），
+    // 比对时只留字母数字并小写，避免把同一台读成两台
+    static string NormModel(string s)
+    {
+        var sb = new StringBuilder();
+        foreach (char c in (s ?? "").ToLowerInvariant())
+            if (char.IsLetterOrDigit(c)) sb.Append(c);
+        return sb.ToString();
+    }
+    string driftName = "";
 
     async Task FinishRecover(RelocateState st, WifiEntry entry, string addr)
     {
@@ -4931,9 +6511,26 @@ public class MainForm : Form
 
         if (code.Length > 0)
         {
-            var pr = await Run(adbExe, new[] { "pair", addr, code }, 25000);
+            // 配对端口和连接端口不是同一个：配对应走手机配对弹窗广播出来的 _adb-tls-pairing 端口。
+            // 从列表点「连接」拿到的是连接端口，直接拿它去 pair 必然失败，所以这里先现找配对端口。
+            string pairTarget = addr;
+            try
+            {
+                var disc0 = await DiscoverDevices(true);
+                var item0 = disc0.Select(o => o as Dictionary<string, object>)
+                                 .FirstOrDefault(o => o != null && Convert.ToString(o["addr"]).Split(':')[0] == ip);
+                string pa = item0 != null ? Convert.ToString(item0["pairAddr"]) : "";
+                if (!string.IsNullOrEmpty(pa) && pa.Contains(":")) pairTarget = pa;
+            }
+            catch { }
+            var pr = await Run(adbExe, new[] { "pair", pairTarget, code }, 25000);
             bool paired = pr.text.IndexOf("Successfully paired", StringComparison.OrdinalIgnoreCase) >= 0;
-            if (!paired) return new Dictionary<string, object> { { "ok", false }, { "text", "配对没成功：" + pr.text.Trim() } };
+            if (!paired)
+                return new Dictionary<string, object> {
+                    { "ok", false },
+                    { "text", "配对没成功：" + pr.text.Trim()
+                        + "\n配对这个动作要用手机「无线调试 → 使用配对码配对设备」弹窗里的那一组：6 位配对码 + 配对端口，"
+                        + "弹窗一关就失效、配对码只能用一次。请重新打开弹窗，看准再填。" } };
             steps.Add("配对成功");
         }
 
@@ -5013,7 +6610,20 @@ public class MainForm : Form
                         : "这个端口不是可用的无线调试"));
             }
         }
-        steps.Add(ok ? "已连上 " + target : "连接失败：" + (cr.text.Trim().Length > 0 ? cr.text.Trim() : "没有回应"));
+        if (ok) steps.Add("已连上 " + target);
+        else
+        {
+            string raw = cr.text.Trim().Length > 0 ? cr.text.Trim() : "没有回应";
+            // adb 的 failed to connect 是笼统报错，看不出是网络还是密钥；这里按经验补一句可执行的指引，
+            // 别让用户对着「failed to connect to 192.168.x.x:xxxxx」干瞪眼。
+            string hint = "";
+            if (raw.IndexOf("authenticat", StringComparison.OrdinalIgnoreCase) >= 0
+                || raw.IndexOf("unauthorized", StringComparison.OrdinalIgnoreCase) >= 0
+                || raw.IndexOf("failed to connect", StringComparison.OrdinalIgnoreCase) >= 0)
+                hint = "\n手机收下了连接却拒绝了本机密钥，多半是配对失效：在手机上打开「无线调试 → 使用配对码配对设备」，"
+                     + "把 6 位配对码填进「配对码」框，再点一次「连接」。";
+            steps.Add("连接失败：" + raw + hint);
+        }
         Log("wifi-connect " + target + " ok=" + ok);
         if (ok)
         {
@@ -5274,7 +6884,10 @@ public class MainForm : Form
             // 键盘通道和粘贴方式也要透传，否则从应用列表开的窗口会掉回默认设置
             { "kbd", Ps(p, "kbd", "sys") },
             { "legacyPaste", Ps(p, "legacyPaste", "0") },
-            { "keepActive", Ps(p, "keepActive", "1") } });
+            { "keepActive", Ps(p, "keepActive", "1") },
+            { "noKeyRepeat", Ps(p, "noKeyRepeat", "0") },
+            { "audioBuffer", Ps(p, "audioBuffer", "50") },
+            { "winMemo", Ps(p, "winMemo", "1") } });
         var dict = lw as Dictionary<string, object>;
         object dv;
         if (dict == null || !dict.TryGetValue("displayId", out dv))
@@ -5453,11 +7066,128 @@ public class MainForm : Form
             { "url", Ps(doc, "url") },
             { "size", bytes },
             { "published", Ps(doc, "published") },
-            { "force", Ps(doc, "force") == "True" || Ps(doc, "force") == "true" }
+            { "force", Ps(doc, "force") == "True" || Ps(doc, "force") == "true" },
+            { "sha256", Ps(doc, "sha256") }
         };
         bool has = code > AppVersionCode;
         Log("检查更新：本地 " + AppVersionCode + " 远端 " + code + (has ? " → 有新版" : " → 已最新"));
         return new Dictionary<string, object> { { "ok", true }, { "local", AppVersion }, { "localCode", AppVersionCode }, { "hasUpdate", has }, { "remote", remote } };
+    }
+
+    string UpdateZipPath(string ver) { return Path.Combine(Path.GetTempPath(), "shuiyue-" + ver + "-win-x64.zip"); }
+
+    // ── 一键更新：下载 → 校验 → 退出后用脚本覆盖 → 重启 ──────────────
+    // 校验不过就丢包，绝不拿半截包去覆盖安装目录。
+    async Task<object> DownloadUpdate(Dictionary<string, object> p)
+    {
+        var chk = await CheckUpdate();
+        var c = chk as Dictionary<string, object>;
+        if (c == null) return Err("检查更新失败");
+        if (!Convert.ToBoolean(c["ok"])) return Err(Convert.ToString(c["error"]));
+        if (!Convert.ToBoolean(c["hasUpdate"])) return new Dictionary<string, object> { { "ok", false }, { "text", "已经是最新版本" } };
+        var remote = c["remote"] as Dictionary<string, object>;
+        string url = Ps(remote, "url"), ver = Ps(remote, "versionName");
+        long want = 0; long.TryParse(Ps(remote, "size"), out want);
+        string wantSha = (Ps(remote, "sha256") ?? "").ToLowerInvariant();
+        if (url.Length == 0 || ver.Length == 0) return Err("更新清单里缺下载地址或版本号");
+        string file = UpdateZipPath(ver);
+        long got;
+        try
+        {
+            got = await Task.Run(() =>
+            {
+                var req = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
+                req.UserAgent = "shuiyue/" + AppVersion;
+                req.ReadWriteTimeout = 30000;
+                using (var resp = (System.Net.HttpWebResponse)req.GetResponse())
+                using (var ins = resp.GetResponseStream())
+                using (var outs = File.Create(file))
+                {
+                    var buf = new byte[1 << 16];
+                    int n, tick = 0;
+                    long total = 0;
+                    while ((n = ins.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        outs.Write(buf, 0, n); total += n;
+                        // 每 8 次读回报一次，别把界面提示刷爆
+                        if (++tick % 8 == 0) uiNotice = "正在下载 " + ver + "：" + (total / 1048576) + " MB";
+                    }
+                    return total;
+                }
+            });
+        }
+        catch (Exception ex) { Log("下载更新失败：" + ex.Message); return Err("下载失败：" + ex.Message); }
+        if (want > 0 && got != want)
+        {
+            try { File.Delete(file); } catch { }
+            Log("更新包大小不符：" + got + "/" + want);
+            return Err("下载不完整（" + got + "/" + want + " 字节），已丢弃，没有覆盖任何东西");
+        }
+        string sha = "";
+        try
+        {
+            using (var f = File.OpenRead(file))
+            using (var h = System.Security.Cryptography.SHA256.Create())
+            {
+                var b = h.ComputeHash(f);
+                var sb = new StringBuilder();
+                for (int i = 0; i < b.Length; i++) sb.Append(b[i].ToString("x2"));
+                sha = sb.ToString();
+            }
+        }
+        catch (Exception ex) { return Err("算校验和失败：" + ex.Message); }
+        if (wantSha.Length > 0 && sha != wantSha)
+        {
+            try { File.Delete(file); } catch { }
+            Log("更新包校验和不一致 " + sha);
+            return Err("校验和不一致，包已丢弃，没有覆盖任何东西");
+        }
+        uiNotice = ver + " 已下载并校验通过，可以更新";
+        return new Dictionary<string, object> {
+            { "ok", true }, { "ready", true }, { "versionName", ver },
+            { "file", file }, { "sha256", sha }, { "notes", Ps(remote, "notes") } };
+    }
+
+    // 覆盖动作交给一个独立脚本：它等本进程退出后再动文件，最后把新版拉起来
+    async Task<object> ApplyUpdate(Dictionary<string, object> p)
+    {
+        string ver = Ps(p, "version");
+        string file = UpdateZipPath(ver);
+        if (ver.Length == 0 || !File.Exists(file)) return Err("安装包不在了，请重新点一次下载");
+        int live = LiveSessions().Count;
+        if (live > 0) return Err("还有 " + live + " 路在投屏：更新会关掉程序和这些窗口，请先手动结束");
+        int me = Process.GetCurrentProcess().Id;
+        string dir = AppDir();
+        string script = Path.Combine(Path.GetTempPath(), "shuiyue-update-" + ver + ".ps1");
+        var sb = new StringBuilder();
+        sb.AppendLine("$ErrorActionPreference = 'SilentlyContinue'");
+        sb.AppendLine("$zip = '" + file + "'");
+        sb.AppendLine("$dir = '" + dir + "'");
+        sb.AppendLine("$exe = Join-Path $dir '水月清影.exe'");
+        sb.AppendLine("$me = " + me);
+        sb.AppendLine("for ($i = 0; $i -lt 120; $i++) { if (-not (Get-Process -Id $me -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 500 }");
+        sb.AppendLine("Get-Process scrcpy -ErrorAction SilentlyContinue | Stop-Process -Force");
+        sb.AppendLine("Start-Sleep -Milliseconds 800");
+        sb.AppendLine("$tmp = Join-Path $env:TEMP ('shuiyue-unpack-' + [guid]::NewGuid().ToString('N'))");
+        sb.AppendLine("Expand-Archive -Path $zip -DestinationPath $tmp -Force");
+        sb.AppendLine("Copy-Item -Path (Join-Path $tmp '*') -Destination $dir -Recurse -Force");
+        sb.AppendLine("Remove-Item -Path $tmp -Recurse -Force");
+        sb.AppendLine("Remove-Item -Path $zip -Force");
+        sb.AppendLine("Start-Process -FilePath $exe -WorkingDirectory $dir");
+        try { File.WriteAllText(script, sb.ToString(), new System.Text.UTF8Encoding(false)); }
+        catch (Exception ex) { return Err("写更新脚本失败：" + ex.Message); }
+        try
+        {
+            Process.Start(new ProcessStartInfo("powershell.exe",
+                "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + script + "\"")
+            { UseShellExecute = false, CreateNoWindow = true });
+        }
+        catch (Exception ex) { return Err("起更新脚本失败：" + ex.Message); }
+        uiNotice = ver + " 正在更新，程序马上退出…";
+        Log("开始一键更新 " + ver + "，脚本 " + script);
+        await Task.Delay(700);
+        try { Application.Exit(); } catch { }
+        return new Dictionary<string, object> { { "ok", true } };
     }
 
     object SaveRewardQr()
